@@ -1,0 +1,6 @@
+{
+  "name": "Harvest Realms",
+  "description": "A realistic procedural 3D farming, crafting, and order fulfillment game built with Three.js.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

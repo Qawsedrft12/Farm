@@ -1,0 +1,2587 @@
+/**
+ * Harvest Realms — Three.js Simulation & Rendering Engine
+ * Completely isolated from React state updates to maintain smooth 60 FPS gameplay.
+ */
+
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { AssetFactory, createMaterialPalette, MaterialPalette } from './assetFactory';
+import { sound } from './audio';
+import {
+  CELL_SIZE,
+  CROP_ORDER,
+  CROPS,
+  CUSTOMERS,
+  GRID_SIZE,
+  ITEM_ORDER,
+  ITEMS,
+  LIVESTOCK,
+  LIVESTOCK_ORDER,
+  MAX_ACTIVE_ORDERS,
+  MAX_WORKSHOP_SLOTS,
+  RECIPE_BY_ID,
+  RECIPES,
+  STAGES,
+  createEmptyInventory,
+  createEmptySeeds,
+  isCellUnlockedForStage,
+} from './data';
+import { AnimatedEntity, HeritageAssetFactory } from './heritageAssets';
+import { createProceduralTextures, TextureBundle } from './textures';
+import {
+  CameraPreset,
+  CraftingSlotState,
+  CropId,
+  FarmCellState,
+  GamePhase,
+  HudSnapshot,
+  ItemId,
+  LivestockId,
+  LivestockState,
+  OrderState,
+  ProductId,
+  TimePreset,
+  ToastMessage,
+  ToolId,
+  VisualGrowthStage,
+} from './types';
+
+const SAVE_KEY = 'harvest_realms_save_v2';
+
+// Module-scope reusable math helpers (Zero GC in render loop)
+const _vec3 = new THREE.Vector3();
+const _vec3B = new THREE.Vector3();
+const _mat4 = new THREE.Matrix4();
+const _quat = new THREE.Quaternion();
+const _euler = new THREE.Euler();
+const _color = new THREE.Color();
+const _colorB = new THREE.Color();
+const _sunPos = new THREE.Vector3();
+
+// Sky color keyframes for cinematic day/night progression
+const SKY_MORNING_ZENITH = new THREE.Color(0x3a6ea5);
+const SKY_MORNING_HORIZON = new THREE.Color(0xf2d1a7);
+const SKY_NOON_ZENITH = new THREE.Color(0x2e73b8);
+const SKY_NOON_HORIZON = new THREE.Color(0xcde2f0);
+const SKY_GOLDEN_ZENITH = new THREE.Color(0x385082);
+const SKY_GOLDEN_HORIZON = new THREE.Color(0xf29f5e);
+const SKY_NIGHT_ZENITH = new THREE.Color(0x0b1224);
+const SKY_NIGHT_HORIZON = new THREE.Color(0x1e2c45);
+
+interface CellVisual {
+  group: THREE.Group;
+  hitMesh: THREE.Mesh;
+  soilMesh: THREE.Mesh;
+  soilMat: THREE.MeshStandardMaterial;
+  frameMesh: THREE.Mesh;
+  cropHolder: THREE.Group;
+  cropFormKey: string;
+  progressBarBg: THREE.Mesh;
+  progressBarFill: THREE.Mesh;
+  readyRing: THREE.Mesh;
+  popScale: number;
+}
+
+interface Particle {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  gravity: number;
+  active: boolean;
+  isSmoke: boolean;
+}
+
+interface SaveData {
+  coins: number;
+  totalEarned: number;
+  totalHarvests: number;
+  totalOrdersFulfilled: number;
+  totalCrafted: number;
+  goldenHarvests: number;
+  day: number;
+  timeOfDay: number;
+  stage: number;
+  victoryDismissed: boolean;
+  inventory: Record<ItemId, number>;
+  goldenInventory: Record<ItemId, number>;
+  seedPouches: Record<CropId, number>;
+  cells: FarmCellState[];
+  craftingSlots: CraftingSlotState[];
+  orders: OrderState[];
+  coopEggsReady: number;
+  coopTimer: number;
+  livestock?: Record<LivestockId, LivestockState>;
+}
+
+function detectSoftwareGl(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return false;
+  }
+}
+
+function terrainHeightAt(x: number, z: number): number {
+  const dist = Math.sqrt(x * x + z * z);
+  // Keep expanded farmyard plateau completely flat up to 31m radius for outer heritage habitats
+  const blend = THREE.MathUtils.smoothstep(dist, 31, 64);
+  const hills =
+    Math.sin(x * 0.045) * Math.cos(z * 0.04) * 5.2 +
+    Math.sin(x * 0.09 + 1.4) * Math.sin(z * 0.08 + 0.7) * 2.1 +
+    Math.max(0, (dist - 48) * 0.14);
+  return Math.max(0, hills * blend);
+}
+
+export interface EngineCallbacks {
+  onSnapshot: (snap: HudSnapshot) => void;
+  onOpenCraft: () => void;
+}
+
+export class HarvestRealmsEngine {
+  private readonly container: HTMLElement;
+  private readonly callbacks: EngineCallbacks;
+  private readonly isSoftwareGl: boolean;
+
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly controls: OrbitControls;
+  private readonly textures: TextureBundle;
+  private readonly mats: MaterialPalette;
+  private readonly factory: AssetFactory;
+  private readonly heritage: HeritageAssetFactory;
+
+  // Lighting & Atmosphere
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly moonLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly skyMat: THREE.ShaderMaterial;
+  private readonly stars: THREE.Points;
+  private readonly fog: THREE.FogExp2;
+  private readonly warmLights: THREE.PointLight[] = [];
+
+  // Dynamic Scene Props
+  private windmillRotor!: THREE.Group;
+  private workshopGear!: THREE.Object3D;
+  private workshopChimneyWorld = new THREE.Vector3();
+  private workshopHitMeshes: THREE.Object3D[] = [];
+  private coopHitMeshes: THREE.Object3D[] = [];
+  private coopChickens: THREE.Group[] = [];
+  private coopEggMeshes: THREE.Mesh[] = [];
+  private livestockHitMeshes: THREE.Object3D[] = [];
+  private livestockIndicators: Partial<Record<LivestockId, THREE.Mesh>> = {};
+  private animatedEntities: AnimatedEntity[] = [];
+  private pondWaterMesh?: THREE.Mesh;
+  private grassUniformTime = { value: 0 };
+  private fireflies!: THREE.Points;
+  private hoverIndicator!: THREE.Mesh;
+
+  // Raycasting & Input
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2(-10, -10);
+  private readonly cellHitMeshes: THREE.Mesh[] = [];
+  private readonly heldKeys = new Set<string>();
+  private pointerDownPos = { x: 0, y: 0 };
+  private lastRaycastMs = 0;
+
+  // Camera transition damping
+  private cameraTargetGoal: THREE.Vector3 | null = null;
+  private cameraPosGoal: THREE.Vector3 | null = null;
+  private titleOrbitAngle = 0.6;
+
+  // Particles
+  private readonly particles: Particle[] = [];
+  private readonly particleGroup = new THREE.Group();
+  private smokeSpawnTimer = 0;
+
+  // Game State
+  private phase: GamePhase = 'title';
+  private coins = 120;
+  private totalEarned = 120;
+  private totalHarvests = 0;
+  private totalOrdersFulfilled = 0;
+  private totalCrafted = 0;
+  private goldenHarvests = 0;
+  private day = 1;
+  private timeOfDay = 0.36; // warm sunlit mid-morning on launch
+  private timePreset: TimePreset = 'auto';
+  private speedMultiplier: 1 | 2 | 4 = 1;
+  private stage = 1;
+  private victoryDismissed = false;
+  private activeTool: ToolId = 'smart';
+  private selectedSeed: CropId = 'wheat';
+  private inventory: Record<ItemId, number> = createEmptyInventory();
+  private goldenInventory: Record<ItemId, number> = createEmptyInventory();
+  private seedPouches: Record<CropId, number> = createEmptySeeds();
+  private cells: FarmCellState[] = [];
+  private cellVisuals: CellVisual[] = [];
+  private craftingSlots: CraftingSlotState[] = [];
+  private orders: OrderState[] = [];
+  private livestock: Record<LivestockId, LivestockState> = {} as Record<LivestockId, LivestockState>;
+  private hoveredCellIndex: number | null = null;
+  private toasts: ToastMessage[] = [];
+  private nextToastId = 1;
+  private nextOrderId = 1;
+  private orderRespawnTimer = 0;
+
+  // Loop & Throttling
+  private frameId = 0;
+  private lastTimeMs = 0;
+  private elapsedSec = 0;
+  private hudAccum = 0;
+  private saveAccum = 0;
+  private disposed = false;
+
+  constructor(container: HTMLElement, callbacks: EngineCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+    this.isSoftwareGl = detectSoftwareGl();
+
+    // Scene
+    this.scene = new THREE.Scene();
+    this.fog = new THREE.FogExp2(0xcde2f0, 0.0085);
+    this.scene.fog = this.fog;
+
+    // Camera
+    const w = Math.max(container.clientWidth, 1);
+    const h = Math.max(container.clientHeight, 1);
+    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.5, 260);
+    this.camera.position.set(22, 16, 24);
+
+    // Renderer with ACES filmic tone mapping & software-WebGL guard
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setSize(w, h);
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(this.renderer.domElement);
+
+    // Mandatory procedural IBL environment map via RoomEnvironment
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    pmrem.dispose();
+
+    // OrbitControls
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enableDamping = !this.isSoftwareGl;
+    this.controls.dampingFactor = 0.06;
+    this.controls.target.set(0, 0.5, 0);
+    this.controls.minDistance = 8;
+    this.controls.maxDistance = 64;
+    this.controls.minPolarAngle = 0.32;
+    this.controls.maxPolarAngle = Math.PI * 0.44;
+    this.controls.addEventListener('start', () => {
+      this.cameraPosGoal = null;
+      this.cameraTargetGoal = null;
+    });
+
+    // Procedural Textures, Materials, and Asset Factories
+    this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
+    this.mats = createMaterialPalette(this.textures, this.isSoftwareGl);
+    this.factory = new AssetFactory(this.mats, this.textures);
+    this.heritage = new HeritageAssetFactory(this.mats, this.textures);
+
+    // Sky Dome Shader
+    this.skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        uZenith: { value: SKY_MORNING_ZENITH.clone() },
+        uHorizon: { value: SKY_MORNING_HORIZON.clone() },
+        uSunDir: { value: new THREE.Vector3(0.5, 0.6, 0.4).normalize() },
+        uSunColor: { value: new THREE.Color(0xfff1cf) },
+        uSunStrength: { value: 1.0 },
+      },
+      vertexShader: `
+        varying vec3 vWorldDir;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldDir = normalize(position);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uZenith;
+        uniform vec3 uHorizon;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        uniform float uSunStrength;
+        varying vec3 vWorldDir;
+        void main() {
+          float h = clamp(vWorldDir.y, 0.0, 1.0);
+          vec3 col = mix(uHorizon, uZenith, pow(h, 0.55));
+          float sunDot = max(dot(normalize(vWorldDir), normalize(uSunDir)), 0.0);
+          float halo = pow(sunDot, 12.0) * 0.38 * uSunStrength;
+          float disc = smoothstep(0.996, 0.9992, sunDot) * 1.15 * uSunStrength;
+          col += uSunColor * (halo + disc);
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    const sky = new THREE.Mesh(new THREE.SphereGeometry(190, 24, 16), this.skyMat);
+    this.scene.add(sky);
+
+    // Starfield (visible at dusk/night)
+    this.stars = this.buildStarfield();
+    this.scene.add(this.stars);
+
+    // Balanced Outdoor Lighting Rig (Warm Sun Key, Cool Sky/Ground Hemi, Moon Rim)
+    this.hemiLight = new THREE.HemisphereLight(0xaad1f0, 0x5c4f36, 0.72);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight(0xfff0d0, 2.5);
+    this.sunLight.position.set(28, 32, 18);
+    this.sunLight.castShadow = !this.isSoftwareGl;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.camera.near = 2;
+    this.sunLight.shadow.camera.far = 115;
+    const sd = 34;
+    this.sunLight.shadow.camera.left = -sd;
+    this.sunLight.shadow.camera.right = sd;
+    this.sunLight.shadow.camera.top = sd;
+    this.sunLight.shadow.camera.bottom = -sd;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.03;
+    this.scene.add(this.sunLight);
+
+    this.moonLight = new THREE.DirectionalLight(0x8aa8e8, 0.0);
+    this.moonLight.position.set(-22, 24, -18);
+    this.scene.add(this.moonLight);
+
+    // Initialize World Environment
+    this.buildTerrain();
+    this.buildInstancedGrassAndFlowers();
+    this.buildFarmStructures();
+    this.buildPerimeterForest();
+    this.buildFireflies();
+    this.buildParticlePool();
+    this.scene.add(this.particleGroup);
+
+    // Load saved progress or create lush starter farm
+    this.initState();
+    this.buildFarmGridVisuals();
+    this.syncAllCellVisuals();
+    this.updateLighting(0);
+
+    // Pre-compile shaders on hardware GPUs to prevent first-frame stutter
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    // Bind listeners
+    this.bindEvents();
+
+    // Emit initial snapshot
+    this.emitSnapshot();
+
+    // Start simulation loop
+    this.lastTimeMs = performance.now();
+    this.scheduleNextFrame();
+  }
+
+  private buildStarfield(): THREE.Points {
+    const count = 320;
+    const pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.random() * Math.PI * 0.44 + 0.05;
+      const r = 165;
+      pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+      pos[i * 3 + 1] = r * Math.cos(phi);
+      pos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      color: 0xf4f0dd,
+      size: 1.4,
+      transparent: true,
+      opacity: 0,
+      sizeAttenuation: false,
+      depthWrite: false,
+    });
+    return new THREE.Points(geo, mat);
+  }
+
+  private buildTerrain(): void {
+    const geo = new THREE.PlaneGeometry(190, 190, 64, 64);
+    geo.rotateX(-Math.PI * 0.5);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const z = pos.getZ(i);
+      pos.setY(i, terrainHeightAt(x, z));
+    }
+    geo.computeVertexNormals();
+
+    const groundMat = new THREE.MeshStandardMaterial({
+      map: this.textures.grassMap,
+      normalMap: this.textures.grassNormal,
+      roughnessMap: this.textures.grassRoughness,
+      roughness: 0.96,
+      metalness: 0.0,
+    });
+    const ground = new THREE.Mesh(geo, groundMat);
+    ground.receiveShadow = true;
+    this.scene.add(ground);
+
+    // Gravel courtyard paths linking farm grid to Workshop, Barn & Chicken Coop
+    const gravelMat = new THREE.MeshStandardMaterial({
+      map: this.textures.gravelMap,
+      normalMap: this.textures.gravelNormal,
+      roughness: 0.94,
+      metalness: 0.0,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+
+    const addPath = (x: number, z: number, w: number, d: number, rotY = 0) => {
+      const p = new THREE.Mesh(new THREE.BoxGeometry(w, 0.04, d), gravelMat);
+      p.position.set(x, 0.02, z);
+      p.rotation.y = rotY;
+      p.receiveShadow = true;
+      this.scene.add(p);
+    };
+    // Path around plot apron
+    addPath(0, 9.2, 18.2, 2.2);
+    addPath(0, -9.2, 18.2, 2.2);
+    addPath(-9.2, 0, 2.2, 19.6);
+    addPath(9.2, 0, 2.2, 19.6);
+    // Walkway to Artisan Workshop (west)
+    addPath(-12.2, -1.5, 5.2, 3.0);
+    // Walkway to Barn (north)
+    addPath(0, -12.6, 3.6, 5.5);
+    // Walkway to Chicken Coop (east)
+    addPath(12.2, 2.0, 5.0, 2.6);
+    // Grand entrance walkway through the limestone arch gate (south)
+    addPath(0, 12.2, 3.6, 5.0);
+    // Connecting estate paths to Oasis Pond, Cattle Ranch, Sheep Pasture & Pigeon Tower
+    addPath(10.5, 11.8, 5.5, 2.4, -0.35);
+    addPath(-10.8, 12.0, 5.5, 2.4, 0.35);
+    addPath(-11.2, -12.0, 6.2, 2.4, -0.45);
+    addPath(8.8, -11.8, 6.0, 2.4, 0.45);
+    addPath(20.5, 2.2, 6.4, 2.2, -0.1);
+  }
+
+  private buildInstancedGrassAndFlowers(): void {
+    // Grass blade geometry (tapered ribbon triangle pair)
+    const bladeGeo = new THREE.PlaneGeometry(0.11, 0.42, 1, 2);
+    bladeGeo.translate(0, 0.21, 0);
+    const bladeMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.88,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    // Wind vertex sway via onBeforeCompile (keeps full PBR lighting & fog!)
+    bladeMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.grassUniformTime;
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <common>',
+        `#include <common>
+         uniform float uTime;`,
+      );
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+         float hFactor = clamp(position.y / 0.42, 0.0, 1.0);
+         #ifdef USE_INSTANCING
+           vec3 instPos = vec3(instanceMatrix[3][0], instanceMatrix[3][1], instanceMatrix[3][2]);
+           float sway = sin(uTime * 1.9 + instPos.x * 0.45 + instPos.z * 0.35) * 0.09 * hFactor * hFactor;
+           transformed.x += sway;
+           transformed.z += sway * 0.45;
+         #endif`,
+      );
+    };
+
+    const grassCount = 1600;
+    const grassMesh = new THREE.InstancedMesh(bladeGeo, bladeMat, grassCount);
+    grassMesh.receiveShadow = true;
+
+    let placed = 0;
+    let attempt = 0;
+    while (placed < grassCount && attempt < grassCount * 6) {
+      attempt++;
+      const x = (Math.random() - 0.5) * 84;
+      const z = (Math.random() - 0.5) * 84;
+      // Keep out of farm plots, main buildings & heritage habitats
+      if (Math.abs(x) < 10.6 && Math.abs(z) < 10.6) continue;
+      if (x < -10.5 && x > -20.5 && Math.abs(z + 1.5) < 6) continue; // workshop
+      if (Math.abs(x + 1.5) < 9.5 && z < -10 && z > -22) continue; // barn
+      if (x > 10.5 && x < 19.5 && z > -2 && z < 5.5) continue; // coop
+      if (x > 9.5 && x < 22.0 && z > 8.0 && z < 17.6) continue; // fish pond
+      if (x < -10.2 && x > -23.0 && z > 8.6 && z < 18.4) continue; // cattle paddock
+      if (x < -12.0 && x > -23.8 && z < -9.8 && z > -18.8) continue; // sheep/goat pasture
+      if (x > 9.0 && x < 16.0 && z < -11.5 && z > -18.2) continue; // pigeon tower
+      if (x > 13.8 && x < 24.4 && z < -1.8 && z > -7.2) continue; // small animal yard
+      if (x > 21.8 && x < 28.5 && z > 0.0 && z < 6.8) continue; // camel oasis
+      if (Math.abs(x) < 4.5 && z > 9.5 && z < 14.5) continue; // arch gate
+
+      const y = terrainHeightAt(x, z);
+      const sc = 0.72 + Math.random() * 0.72;
+      _euler.set((Math.random() - 0.5) * 0.14, Math.random() * Math.PI, (Math.random() - 0.5) * 0.14);
+      _quat.setFromEuler(_euler);
+      _vec3.set(x, y, z);
+      _vec3B.set(sc, sc * (0.8 + Math.random() * 0.55), sc);
+      _mat4.compose(_vec3, _quat, _vec3B);
+      grassMesh.setMatrixAt(placed, _mat4);
+
+      const hslHue = 0.24 + (Math.random() - 0.5) * 0.05;
+      _color.setHSL(hslHue, 0.36 + Math.random() * 0.12, 0.28 + Math.random() * 0.12);
+      grassMesh.setColorAt(placed, _color);
+      placed++;
+    }
+    grassMesh.count = placed;
+    grassMesh.instanceMatrix.needsUpdate = true;
+    if (grassMesh.instanceColor) grassMesh.instanceColor.needsUpdate = true;
+    grassMesh.computeBoundingSphere();
+    this.scene.add(grassMesh);
+
+    // Meadow Wildflowers (instanced with per-instance botanical color variation)
+    const flowerGeo = new THREE.DodecahedronGeometry(0.11, 0);
+    const flowerMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7 });
+    const flowerCount = 140;
+    const flowerMesh = new THREE.InstancedMesh(flowerGeo, flowerMat, flowerCount);
+    const flowerPalette = [0xf6e6b4, 0xead465, 0xd8a8cb, 0xebe6dd, 0xe89970];
+    let fPlaced = 0;
+    for (let i = 0; i < 600 && fPlaced < flowerCount; i++) {
+      const x = (Math.random() - 0.5) * 82;
+      const z = (Math.random() - 0.5) * 82;
+      if (Math.abs(x) < 11.2 && Math.abs(z) < 11.2) continue;
+      if (x < -10.5 && x > -20.5 && Math.abs(z + 1.5) < 6) continue;
+      if (Math.abs(x + 1.5) < 9.5 && z < -10 && z > -22) continue;
+      if (x > 10.5 && x < 19.5 && z > -2 && z < 5.5) continue;
+      if (x > 9.5 && x < 22.0 && z > 8.0 && z < 17.6) continue;
+      if (x < -10.2 && x > -23.0 && z > 8.6 && z < 18.4) continue;
+      if (x < -12.0 && x > -23.8 && z < -9.8 && z > -18.8) continue;
+      if (x > 9.0 && x < 16.0 && z < -11.5 && z > -18.2) continue;
+      if (x > 13.8 && x < 24.4 && z < -1.8 && z > -7.2) continue;
+      if (x > 21.8 && x < 28.5 && z > 0.0 && z < 6.8) continue;
+      if (Math.abs(x) < 4.5 && z > 9.5 && z < 14.5) continue;
+
+      const y = terrainHeightAt(x, z) + 0.18;
+      _vec3.set(x, y, z);
+      _quat.identity();
+      const s = 0.65 + Math.random() * 0.75;
+      _vec3B.set(s, s * 0.7, s);
+      _mat4.compose(_vec3, _quat, _vec3B);
+      flowerMesh.setMatrixAt(fPlaced, _mat4);
+      flowerMesh.setColorAt(fPlaced, _color.setHex(flowerPalette[fPlaced % flowerPalette.length]));
+      fPlaced++;
+    }
+    flowerMesh.count = fPlaced;
+    flowerMesh.instanceMatrix.needsUpdate = true;
+    if (flowerMesh.instanceColor) flowerMesh.instanceColor.needsUpdate = true;
+    flowerMesh.computeBoundingSphere();
+    this.scene.add(flowerMesh);
+  }
+
+  private buildFarmStructures(): void {
+    // 1. Artisan Workshop (West of plots, facing East/Southeast)
+    const ws = this.factory.createWorkshopBuilding();
+    ws.group.position.set(-15.5, 0, -1.6);
+    ws.group.rotation.y = Math.PI * 0.5;
+    this.scene.add(ws.group);
+    this.workshopGear = ws.gearMesh;
+    this.warmLights.push(ws.lanternLight);
+    ws.group.updateMatrixWorld(true);
+    this.workshopChimneyWorld.copy(ws.chimneyTop).applyMatrix4(ws.group.matrixWorld);
+    ws.group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.userData.interact = 'workshop';
+        this.workshopHitMeshes.push(obj);
+      }
+    });
+
+    // 2. Classic Timber Barn & Silo (North of plots)
+    const barn = this.factory.createBarnAndSilo();
+    barn.group.position.set(-1.5, 0, -16.8);
+    this.scene.add(barn.group);
+    this.warmLights.push(barn.lanternLight);
+
+    // 3. Rotating Windmill (Northeast scenic crest behind Pigeon Tower)
+    const wm = this.factory.createWindmill();
+    wm.group.position.set(20.5, terrainHeightAt(20.5, -18.5), -18.5);
+    wm.group.rotation.y = -0.45;
+    this.scene.add(wm.group);
+    this.windmillRotor = wm.rotor;
+
+    // 4. Chicken Coop (East of plots, clickable to collect eggs)
+    const coop = this.factory.createChickenCoop();
+    coop.group.position.set(15.2, 0, 1.4);
+    coop.group.rotation.y = -Math.PI * 0.5;
+    this.scene.add(coop.group);
+    this.coopChickens = coop.chickens;
+    this.coopEggMeshes = coop.eggMeshes;
+    coop.group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        obj.userData.interact = 'coop';
+        obj.userData.livestockId = 'chickens';
+        this.coopHitMeshes.push(obj);
+        this.livestockHitMeshes.push(obj);
+      }
+    });
+
+    // 5. Limestone Arch Gate with Copper Lantern & Amphorae (South entrance)
+    const gate = this.heritage.createArchGate();
+    gate.group.position.set(0, 0, 12.2);
+    this.scene.add(gate.group);
+    this.warmLights.push(gate.light);
+
+    // 6. Traditional Mudbrick Pigeon Tower (برج الحمام التقليدي)
+    const pigeonTower = this.heritage.createPigeonTower();
+    pigeonTower.group.position.set(12.5, 0, -14.8);
+    this.scene.add(pigeonTower.group);
+    this.animatedEntities.push(...pigeonTower.entities);
+    this.livestockHitMeshes.push(...pigeonTower.hitMeshes);
+    this.livestockIndicators.pigeons = pigeonTower.indicatorMesh;
+
+    // 7. Oasis Fish Pond with Swimming Fish, Ducks & Geese (بركة الأسماك + بط + وز)
+    const pond = this.heritage.createFishPond();
+    pond.group.position.set(15.8, 0, 12.6);
+    this.scene.add(pond.group);
+    this.pondWaterMesh = pond.waterMesh;
+    this.animatedEntities.push(...pond.entities);
+    this.livestockHitMeshes.push(...pond.hitMeshes, ...pond.ducksHitMeshes, ...pond.geeseHitMeshes);
+    this.livestockIndicators.fish_pond = pond.indicatorMesh;
+
+    // 8. Beef Cattle Ranch (حظيرة الأبقار للحوم والحليب)
+    const cattle = this.heritage.createCattlePaddock();
+    cattle.group.position.set(-16.5, 0, 13.5);
+    this.scene.add(cattle.group);
+    this.animatedEntities.push(...cattle.entities);
+    this.livestockHitMeshes.push(...cattle.hitMeshes);
+    this.livestockIndicators.cattle = cattle.indicatorMesh;
+
+    // 9. Sheep & Goat Pasture (مراعي الخراف العواسي والماعز)
+    const pasture = this.heritage.createSheepAndGoatPasture();
+    pasture.group.position.set(-17.8, 0, -14.2);
+    this.scene.add(pasture.group);
+    this.animatedEntities.push(...pasture.entities);
+    this.livestockHitMeshes.push(...pasture.sheepHitMeshes, ...pasture.goatsHitMeshes);
+    this.livestockIndicators.sheep = pasture.sheepIndicator;
+    this.livestockIndicators.goats = pasture.goatsIndicator;
+
+    // 10. Small Animal Yard (أرانب + سمان + ديوك رومية)
+    const smallYard = this.heritage.createSmallAnimalYard();
+    smallYard.group.position.set(18.5, 0, -5.0);
+    this.scene.add(smallYard.group);
+    this.animatedEntities.push(...smallYard.entities);
+    this.livestockHitMeshes.push(...smallYard.rabbitsHit, ...smallYard.quailsHit, ...smallYard.turkeysHit);
+    this.livestockIndicators.rabbits = smallYard.rabbitsIndicator;
+    this.livestockIndicators.quails = smallYard.quailsIndicator;
+    this.livestockIndicators.turkeys = smallYard.turkeysIndicator;
+
+    // 11. Sidr Beehives (مناحل السدر)
+    const bees = this.heritage.createBeehives();
+    bees.group.position.set(-15.5, 0, 5.5);
+    bees.group.rotation.y = Math.PI * 0.5;
+    this.scene.add(bees.group);
+    this.livestockHitMeshes.push(...bees.hitMeshes);
+    this.livestockIndicators.bees = bees.indicatorMesh;
+
+    // 12. Arabian Camel Oasis (إبل الواحة)
+    const camels = this.heritage.createCamelOasis();
+    camels.group.position.set(25.2, 0, 3.2);
+    camels.group.rotation.y = -0.35;
+    this.scene.add(camels.group);
+    this.animatedEntities.push(...camels.entities);
+    this.livestockHitMeshes.push(...camels.hitMeshes);
+    this.livestockIndicators.camels = camels.indicatorMesh;
+
+    // 13. Authentic Date Palms & Olive Trees framing the Oasis
+    const palmSpots: Array<[number, number, number, number]> = [
+      [-6.5, 13.8, 1.05, 0.4],
+      [6.8, 13.8, 1.12, 1.9],
+      [22.8, 12.6, 1.0, 2.5],
+      [11.4, 18.2, 0.92, 0.9],
+      [-23.5, 11.2, 1.15, 3.1],
+      [10.2, -19.2, 1.08, 1.4],
+      [-10.4, -19.8, 0.98, 2.2],
+      [28.5, -3.5, 1.1, 0.6],
+    ];
+    for (const [px, pz, sc, rot] of palmSpots) {
+      const palm = this.heritage.createDatePalm(sc);
+      palm.position.set(px, terrainHeightAt(px, pz), pz);
+      palm.rotation.y = rot;
+      this.scene.add(palm);
+    }
+
+    const oliveSpots: Array<[number, number, number, number]> = [
+      [-11.8, -11.4, 1.05, 0.5],
+      [11.2, -9.2, 0.96, 2.1],
+      [-24.2, -9.5, 1.12, 1.1],
+      [21.5, 17.5, 1.0, 2.9],
+      [-9.5, 16.5, 0.94, 0.2],
+    ];
+    for (const [ox, oz, sc, rot] of oliveSpots) {
+      const olive = this.heritage.createOliveTree(sc);
+      olive.position.set(ox, terrainHeightAt(ox, oz), oz);
+      olive.rotation.y = rot;
+      this.scene.add(olive);
+    }
+
+    // 14. Stone Wishing Well & Props
+    const well = this.factory.createWell();
+    well.position.set(-7.6, 0, 12.2);
+    this.scene.add(well);
+
+    const wb = this.factory.createWheelbarrow();
+    wb.position.set(9.8, 0, 8.2);
+    wb.rotation.y = -0.7;
+    this.scene.add(wb);
+
+    const crates = this.factory.createSupplyCluster();
+    crates.position.set(-11.8, 0, -7.8);
+    crates.rotation.y = 0.25;
+    this.scene.add(crates);
+
+    // Wooden farmyard perimeter fences (leaving opening for the limestone Arch Gate)
+    const fenceCoords: Array<[number, number, number]> = [
+      [-5.5, 10.7, 0],
+      [5.5, 10.7, 0],
+      [-8.7, 10.7, 0],
+      [8.7, 10.7, 0],
+      [-10.7, 7.2, Math.PI * 0.5],
+      [-10.7, -7.2, Math.PI * 0.5],
+      [10.7, -7.2, Math.PI * 0.5],
+    ];
+    for (const [fx, fz, rot] of fenceCoords) {
+      const f = this.factory.createFenceSegment(3.15);
+      f.position.set(fx, 0, fz);
+      f.rotation.y = rot;
+      this.scene.add(f);
+    }
+
+    // Warm brass lantern posts at key corners
+    const lanternSpots: Array<[number, number, number]> = [
+      [-10.2, 10.2, -Math.PI * 0.25],
+      [10.2, 10.2, Math.PI * 1.25],
+      [-10.2, -10.2, Math.PI * 0.25],
+      [10.2, -10.2, Math.PI * 0.75],
+    ];
+    for (const [lx, lz, rot] of lanternSpots) {
+      const lp = this.factory.createLanternPost();
+      lp.group.position.set(lx, 0, lz);
+      lp.group.rotation.y = rot;
+      this.scene.add(lp.group);
+      this.warmLights.push(lp.light);
+    }
+  }
+
+  private buildPerimeterForest(): void {
+    const count = 46;
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + Math.sin(i * 4.3) * 0.08;
+      const radius = 40 + (i % 3) * 8 + Math.sin(i * 7.1) * 3;
+      const x = Math.cos(ang) * radius;
+      const z = Math.sin(ang) * radius;
+      let tree: THREE.Object3D;
+      if (i % 4 === 0) {
+        tree = this.heritage.createDatePalm(0.95 + (i % 3) * 0.14);
+      } else if (i % 4 === 1) {
+        tree = this.heritage.createOliveTree(0.95 + (i % 3) * 0.16);
+      } else {
+        tree = this.factory.createTree(i + 1, i % 3 !== 0);
+      }
+      tree.position.set(x, terrainHeightAt(x, z) - 0.15, z);
+      tree.rotation.y = i * 1.7;
+      this.scene.add(tree);
+    }
+  }
+
+  private buildFireflies(): void {
+    const count = 48;
+    const pos = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      pos[i * 3] = (Math.random() - 0.5) * 38;
+      pos[i * 3 + 1] = 0.8 + Math.random() * 2.8;
+      pos[i * 3 + 2] = (Math.random() - 0.5) * 38;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    const mat = new THREE.PointsMaterial({
+      color: 0xffdf7a,
+      size: 0.24,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.fireflies = new THREE.Points(geo, mat);
+    this.scene.add(this.fireflies);
+  }
+
+  private buildParticlePool(): void {
+    const pGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+    const sGeo = new THREE.PlaneGeometry(0.95, 0.95);
+    for (let i = 0; i < 64; i++) {
+      const isSmoke = i >= 44;
+      const mat = isSmoke
+        ? new THREE.MeshBasicMaterial({
+            map: this.textures.smokePuff,
+            transparent: true,
+            depthWrite: false,
+            opacity: 0,
+          })
+        : new THREE.MeshStandardMaterial({
+            color: 0xe6b94c,
+            roughness: 0.5,
+            transparent: true,
+            opacity: 0,
+          });
+      const mesh = new THREE.Mesh(isSmoke ? sGeo : pGeo, mat);
+      mesh.visible = false;
+      this.particleGroup.add(mesh);
+      this.particles.push({
+        mesh,
+        vel: new THREE.Vector3(),
+        life: 0,
+        maxLife: 1,
+        gravity: isSmoke ? -0.2 : 9.5,
+        active: false,
+        isSmoke,
+      });
+    }
+  }
+
+  private spawnBurst(x: number, y: number, z: number, colorHex: number, count = 8): void {
+    let spawned = 0;
+    for (const p of this.particles) {
+      if (p.isSmoke || p.active) continue;
+      p.active = true;
+      p.life = 0;
+      p.maxLife = 0.55 + Math.random() * 0.35;
+      p.gravity = 9.8;
+      p.mesh.position.set(
+        x + (Math.random() - 0.5) * 0.5,
+        y + Math.random() * 0.3,
+        z + (Math.random() - 0.5) * 0.5,
+      );
+      p.mesh.scale.setScalar(0.8 + Math.random() * 0.65);
+      p.vel.set(
+        (Math.random() - 0.5) * 3.4,
+        2.6 + Math.random() * 2.8,
+        (Math.random() - 0.5) * 3.4,
+      );
+      const m = p.mesh.material as THREE.MeshStandardMaterial;
+      m.color.setHex(colorHex);
+      m.opacity = 1;
+      p.mesh.visible = true;
+      spawned++;
+      if (spawned >= count) break;
+    }
+  }
+
+  private spawnChimneySmoke(): void {
+    for (const p of this.particles) {
+      if (!p.isSmoke || p.active) continue;
+      p.active = true;
+      p.life = 0;
+      p.maxLife = 3.2;
+      p.gravity = -0.35;
+      p.mesh.position.copy(this.workshopChimneyWorld);
+      p.mesh.scale.setScalar(0.55);
+      p.vel.set(0.35 + Math.random() * 0.25, 0.85 + Math.random() * 0.3, -0.15 + Math.random() * 0.3);
+      (p.mesh.material as THREE.MeshBasicMaterial).opacity = 0.48;
+      p.mesh.visible = true;
+      return;
+    }
+  }
+
+  // --- STATE INITIALIZATION & PERSISTENCE ---
+
+  private initState(): void {
+    try {
+      const raw = localStorage.getItem(SAVE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as SaveData;
+        if (parsed && Array.isArray(parsed.cells) && parsed.cells.length === GRID_SIZE * GRID_SIZE) {
+          this.applySaveData(parsed);
+          return;
+        }
+      }
+    } catch {
+      // Ignore corrupt save and start fresh
+    }
+    this.setupFreshFarm();
+  }
+
+  private makeDefaultLivestock(): Record<LivestockId, LivestockState> {
+    const map = {} as Record<LivestockId, LivestockState>;
+    for (const id of LIVESTOCK_ORDER) {
+      const def = LIVESTOCK[id];
+      const unlocked = def.stageRequired <= this.stage;
+      map[id] = {
+        id,
+        unlocked,
+        readyCount: id === 'chickens' ? 2 : id === 'ducks' ? 1 : 0,
+        elapsed: 0,
+        progress: 0,
+      };
+    }
+    return map;
+  }
+
+  private applySaveData(d: SaveData): void {
+    this.coins = d.coins ?? 120;
+    this.totalEarned = d.totalEarned ?? this.coins;
+    this.totalHarvests = d.totalHarvests ?? 0;
+    this.totalOrdersFulfilled = d.totalOrdersFulfilled ?? 0;
+    this.totalCrafted = d.totalCrafted ?? 0;
+    this.goldenHarvests = d.goldenHarvests ?? 0;
+    this.day = d.day ?? 1;
+    this.timeOfDay = d.timeOfDay ?? 0.36;
+    this.stage = THREE.MathUtils.clamp(d.stage ?? 1, 1, STAGES.length);
+    this.victoryDismissed = Boolean(d.victoryDismissed);
+    this.inventory = { ...createEmptyInventory(), ...d.inventory };
+    this.goldenInventory = { ...createEmptyInventory(), ...d.goldenInventory };
+    this.seedPouches = { ...createEmptySeeds(), ...d.seedPouches };
+    this.cells = d.cells;
+    this.craftingSlots = d.craftingSlots?.length === MAX_WORKSHOP_SLOTS ? d.craftingSlots : this.makeDefaultCraftingSlots();
+    this.orders = Array.isArray(d.orders) ? d.orders : [];
+    const baseLivestock = this.makeDefaultLivestock();
+    if (d.livestock) {
+      for (const id of LIVESTOCK_ORDER) {
+        const saved = d.livestock[id];
+        if (saved) {
+          baseLivestock[id] = {
+            ...saved,
+            id,
+            unlocked: LIVESTOCK[id].stageRequired <= this.stage,
+          };
+        }
+      }
+    } else if (typeof d.coopEggsReady === 'number') {
+      baseLivestock.chickens.readyCount = d.coopEggsReady;
+      baseLivestock.chickens.elapsed = d.coopTimer ?? 0;
+    }
+    this.livestock = baseLivestock;
+    this.nextOrderId = this.orders.length + 10;
+    while (this.orders.length < 3) {
+      this.orders.push(this.generateOrder());
+    }
+  }
+
+  private makeDefaultCraftingSlots(): CraftingSlotState[] {
+    return Array.from({ length: MAX_WORKSHOP_SLOTS }, (_, slotIndex) => ({
+      slotIndex,
+      recipeId: null,
+      progress: 0,
+      elapsed: 0,
+      duration: 10,
+      ready: false,
+    }));
+  }
+
+  private setupFreshFarm(): void {
+    this.coins = 120;
+    this.totalEarned = 120;
+    this.totalHarvests = 0;
+    this.totalOrdersFulfilled = 0;
+    this.totalCrafted = 0;
+    this.goldenHarvests = 0;
+    this.day = 1;
+    this.timeOfDay = 0.36;
+    this.stage = 1;
+    this.victoryDismissed = false;
+    this.selectedSeed = 'wheat';
+    this.activeTool = 'smart';
+    this.inventory = createEmptyInventory();
+    this.inventory.wheat = 2;
+    this.inventory.tomato = 1;
+    this.inventory.egg = 1;
+    this.goldenInventory = createEmptyInventory();
+    this.seedPouches = createEmptySeeds();
+    this.seedPouches.wheat = 4;
+    this.seedPouches.tomato = 2;
+    this.livestock = this.makeDefaultLivestock();
+
+    this.cells = [];
+    for (let row = 0; row < GRID_SIZE; row++) {
+      for (let col = 0; col < GRID_SIZE; col++) {
+        const unlocked = isCellUnlockedForStage(row, col, 1);
+        const cell: FarmCellState = {
+          row,
+          col,
+          status: unlocked ? 'tilled' : 'locked',
+          cropId: null,
+          watered: false,
+          waterTimer: 0,
+          growthProgress: 0,
+          isGolden: false,
+          visualForm: 'sprout',
+          rotationJitter: Math.random() * Math.PI * 2,
+          scaleJitter: 0.92 + Math.random() * 0.16,
+        };
+        // Pre-seed the starter 4x4 plot so the live opening vista looks rich & immediately playable!
+        if (unlocked) {
+          if (row === 2 && col === 2) {
+            cell.status = 'ready';
+            cell.cropId = 'wheat';
+            cell.growthProgress = 1;
+            cell.visualForm = 'fruiting';
+          } else if (row === 2 && col === 3) {
+            cell.status = 'ready';
+            cell.cropId = 'wheat';
+            cell.growthProgress = 1;
+            cell.isGolden = true;
+            cell.visualForm = 'golden';
+          } else if (row === 2 && col === 4) {
+            cell.status = 'growing';
+            cell.cropId = 'wheat';
+            cell.growthProgress = 0.62;
+            cell.visualForm = 'mature';
+            cell.watered = true;
+            cell.waterTimer = 25;
+          } else if (row === 3 && col === 2) {
+            cell.status = 'ready';
+            cell.cropId = 'tomato';
+            cell.growthProgress = 1;
+            cell.visualForm = 'fruiting';
+          } else if (row === 3 && col === 3) {
+            cell.status = 'growing';
+            cell.cropId = 'tomato';
+            cell.growthProgress = 0.58;
+            cell.visualForm = 'mature';
+            cell.watered = true;
+            cell.waterTimer = 30;
+          } else if (row === 4 && col === 2) {
+            cell.status = 'planted';
+            cell.cropId = 'tomato';
+            cell.growthProgress = 0.15;
+            cell.visualForm = 'sprout';
+          } else if (row === 4 && col === 3) {
+            cell.status = 'planted';
+            cell.cropId = 'wheat';
+            cell.growthProgress = 0.2;
+            cell.visualForm = 'sprout';
+          } else if (row === 3 && col === 4) {
+            cell.status = 'ready';
+            cell.cropId = 'tomato';
+            cell.growthProgress = 1;
+            cell.isGolden = true;
+            cell.visualForm = 'golden';
+          }
+        }
+        this.cells.push(cell);
+      }
+    }
+
+    this.craftingSlots = this.makeDefaultCraftingSlots();
+    this.orders = [
+      this.generateOrder('wheat', 3),
+      this.generateOrder('tomato', 2),
+      this.generateOrder('flour', 1),
+    ];
+  }
+
+  private saveProgress(): void {
+    try {
+      const payload: SaveData = {
+        coins: this.coins,
+        totalEarned: this.totalEarned,
+        totalHarvests: this.totalHarvests,
+        totalOrdersFulfilled: this.totalOrdersFulfilled,
+        totalCrafted: this.totalCrafted,
+        goldenHarvests: this.goldenHarvests,
+        day: this.day,
+        timeOfDay: this.timeOfDay,
+        stage: this.stage,
+        victoryDismissed: this.victoryDismissed,
+        inventory: this.inventory,
+        goldenInventory: this.goldenInventory,
+        seedPouches: this.seedPouches,
+        cells: this.cells,
+        craftingSlots: this.craftingSlots,
+        orders: this.orders,
+        coopEggsReady: this.livestock.chickens?.readyCount ?? 0,
+        coopTimer: this.livestock.chickens?.elapsed ?? 0,
+        livestock: this.livestock,
+      };
+      localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
+    } catch {
+      // Storage full or unavailable
+    }
+  }
+
+  // --- FARM GRID VISUALS ---
+
+  private cellWorldPos(row: number, col: number): { x: number; z: number } {
+    const offset = ((GRID_SIZE - 1) * CELL_SIZE) * 0.5;
+    return {
+      x: col * CELL_SIZE - offset,
+      z: row * CELL_SIZE - offset,
+    };
+  }
+
+  private buildFarmGridVisuals(): void {
+    // Timber outer border edging around full 8x8 bed area
+    const total = GRID_SIZE * CELL_SIZE + 0.45;
+    const beamH = 0.24;
+    const beamT = 0.26;
+    const edges: Array<[number, number, number, number]> = [
+      [0, -total * 0.5, total + beamT, beamT],
+      [0, total * 0.5, total + beamT, beamT],
+      [-total * 0.5, 0, beamT, total],
+      [total * 0.5, 0, beamT, total],
+    ];
+    for (const [bx, bz, bw, bd] of edges) {
+      const b = new THREE.Mesh(new THREE.BoxGeometry(bw, beamH, bd), this.mats.woodDark);
+      b.position.set(bx, beamH * 0.5, bz);
+      b.receiveShadow = true;
+      b.castShadow = true;
+      this.scene.add(b);
+    }
+
+    const soilGeo = new THREE.BoxGeometry(CELL_SIZE - 0.16, 0.16, CELL_SIZE - 0.16);
+    const frameGeo = new THREE.BoxGeometry(CELL_SIZE - 0.04, 0.1, CELL_SIZE - 0.04);
+    const hitGeo = new THREE.BoxGeometry(CELL_SIZE, 0.65, CELL_SIZE);
+    const hitMat = new THREE.MeshBasicMaterial({ visible: false });
+    const barBgGeo = new THREE.PlaneGeometry(1.12, 0.11);
+    const barFillGeo = new THREE.PlaneGeometry(1.06, 0.075);
+    const readyRingGeo = new THREE.RingGeometry(0.68, 0.78, 24);
+    const readyRingMat = new THREE.MeshBasicMaterial({
+      color: 0xe6b94c,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+
+    for (let i = 0; i < this.cells.length; i++) {
+      const cell = this.cells[i];
+      const { x, z } = this.cellWorldPos(cell.row, cell.col);
+      const group = new THREE.Group();
+      group.position.set(x, 0, z);
+
+      const soilMat = new THREE.MeshStandardMaterial({
+        map: this.textures.soilDryMap,
+        normalMap: this.textures.soilNormal,
+        roughnessMap: this.textures.soilRoughness,
+        roughness: 0.94,
+        metalness: 0.0,
+      });
+      const soilMesh = new THREE.Mesh(soilGeo, soilMat);
+      soilMesh.position.y = 0.08;
+      soilMesh.receiveShadow = true;
+      group.add(soilMesh);
+
+      const frameMesh = new THREE.Mesh(frameGeo, this.mats.wood);
+      frameMesh.position.y = 0.04;
+      frameMesh.receiveShadow = true;
+      group.add(frameMesh);
+
+      const cropHolder = new THREE.Group();
+      cropHolder.position.y = 0.15;
+      group.add(cropHolder);
+
+      // Subtle growth progress strip hovering at plot front edge
+      const progressBarBg = new THREE.Mesh(
+        barBgGeo,
+        new THREE.MeshBasicMaterial({ color: 0x161914, transparent: true, opacity: 0.72, depthWrite: false }),
+      );
+      progressBarBg.rotation.x = -Math.PI * 0.35;
+      progressBarBg.position.set(0, 0.25, 0.76);
+      progressBarBg.visible = false;
+      group.add(progressBarBg);
+
+      const progressBarFill = new THREE.Mesh(
+        barFillGeo,
+        new THREE.MeshBasicMaterial({ color: 0x7ab362, depthWrite: false }),
+      );
+      progressBarFill.rotation.x = -Math.PI * 0.35;
+      progressBarFill.position.set(0, 0.258, 0.762);
+      progressBarFill.visible = false;
+      group.add(progressBarFill);
+
+      // Soft pulsing-free golden indicator ring when harvest-ready
+      const readyRing = new THREE.Mesh(readyRingGeo, readyRingMat);
+      readyRing.rotation.x = -Math.PI * 0.5;
+      readyRing.position.y = 0.18;
+      readyRing.visible = false;
+      group.add(readyRing);
+
+      // Dedicated invisible raycast proxy box
+      const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+      hitMesh.position.y = 0.3;
+      hitMesh.userData.cellIndex = i;
+      group.add(hitMesh);
+      this.cellHitMeshes.push(hitMesh);
+
+      this.scene.add(group);
+      this.cellVisuals.push({
+        group,
+        hitMesh,
+        soilMesh,
+        soilMat,
+        frameMesh,
+        cropHolder,
+        cropFormKey: '',
+        progressBarBg,
+        progressBarFill,
+        readyRing,
+        popScale: 1,
+      });
+    }
+
+    // Crisp selection hover outline frame
+    const hoverGeo = new THREE.RingGeometry(CELL_SIZE * 0.44, CELL_SIZE * 0.5, 4);
+    hoverGeo.rotateZ(Math.PI * 0.25);
+    this.hoverIndicator = new THREE.Mesh(
+      hoverGeo,
+      new THREE.MeshBasicMaterial({
+        color: 0xf4c855,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+      }),
+    );
+    this.hoverIndicator.rotation.x = -Math.PI * 0.5;
+    this.hoverIndicator.position.y = 0.22;
+    this.hoverIndicator.visible = false;
+    this.scene.add(this.hoverIndicator);
+  }
+
+  private syncCellVisual(i: number): void {
+    const cell = this.cells[i];
+    const vis = this.cellVisuals[i];
+    if (!vis) return;
+
+    if (cell.status === 'locked') {
+      vis.soilMat.map = this.textures.grassMap;
+      vis.soilMat.normalMap = this.textures.grassNormal;
+      vis.soilMat.color.setHex(0x889977);
+      vis.soilMat.roughness = 0.96;
+      vis.soilMesh.scale.y = 0.45;
+      vis.frameMesh.visible = false;
+    } else if (cell.status === 'empty') {
+      vis.soilMat.map = this.textures.grassMap;
+      vis.soilMat.normalMap = this.textures.grassNormal;
+      vis.soilMat.color.setHex(0x9fb085);
+      vis.soilMat.roughness = 0.94;
+      vis.soilMesh.scale.y = 0.65;
+      vis.frameMesh.visible = true;
+    } else {
+      vis.soilMat.map = cell.watered ? this.textures.soilWetMap : this.textures.soilDryMap;
+      vis.soilMat.normalMap = this.textures.soilNormal;
+      vis.soilMat.color.setHex(0xffffff);
+      vis.soilMat.roughness = cell.watered ? 0.52 : 0.94;
+      vis.soilMesh.scale.y = 1.0;
+      vis.frameMesh.visible = true;
+    }
+    vis.soilMat.needsUpdate = true;
+
+    // Update 3D crop model ONLY when growth form or crop changes
+    const targetKey = cell.cropId ? `${cell.cropId}:${cell.visualForm}` : '';
+    if (vis.cropFormKey !== targetKey) {
+      while (vis.cropHolder.children.length > 0) {
+        vis.cropHolder.remove(vis.cropHolder.children[0]);
+      }
+      vis.cropFormKey = targetKey;
+      if (cell.cropId) {
+        const mesh = this.factory.createCropMesh(cell.cropId, cell.visualForm);
+        mesh.rotation.y = cell.rotationJitter;
+        mesh.scale.setScalar(cell.scaleJitter);
+        vis.cropHolder.add(mesh);
+        vis.popScale = 0.6;
+      }
+    }
+
+    const isGrowing = cell.status === 'planted' || cell.status === 'growing';
+    vis.progressBarBg.visible = isGrowing;
+    vis.progressBarFill.visible = isGrowing;
+    if (isGrowing) {
+      const p = THREE.MathUtils.clamp(cell.growthProgress, 0.05, 1);
+      vis.progressBarFill.scale.x = p;
+      vis.progressBarFill.position.x = -0.53 * (1 - p);
+      (vis.progressBarFill.material as THREE.MeshBasicMaterial).color.setHex(
+        cell.watered ? 0x5ca9d6 : 0x7ab362,
+      );
+    }
+
+    vis.readyRing.visible = cell.status === 'ready';
+  }
+
+  private syncAllCellVisuals(): void {
+    for (let i = 0; i < this.cells.length; i++) {
+      this.syncCellVisual(i);
+    }
+    this.syncCoopVisuals();
+  }
+
+  private syncCoopVisuals(): void {
+    const chickenReady = this.livestock.chickens?.readyCount ?? 0;
+    for (let i = 0; i < this.coopEggMeshes.length; i++) {
+      this.coopEggMeshes[i].visible = i < chickenReady;
+    }
+    this.syncLivestockBeacons();
+  }
+
+  private syncLivestockBeacons(): void {
+    for (const id of Object.keys(this.livestockIndicators) as LivestockId[]) {
+      const beacon = this.livestockIndicators[id];
+      if (!beacon) continue;
+      if (id === 'fish_pond') {
+        const pondAnyReady =
+          (this.livestock.fish_pond?.unlocked && this.livestock.fish_pond.readyCount > 0) ||
+          (this.livestock.ducks?.unlocked && this.livestock.ducks.readyCount > 0) ||
+          (this.livestock.geese?.unlocked && this.livestock.geese.readyCount > 0);
+        beacon.visible = Boolean(pondAnyReady);
+      } else {
+        const st = this.livestock[id];
+        beacon.visible = Boolean(st && st.unlocked && st.readyCount > 0);
+      }
+    }
+  }
+
+  // --- ORDER GENERATION ---
+
+  private generateOrder(forceItem?: ItemId, forceQty?: number): OrderState {
+    const eligibleCustomers = CUSTOMERS.filter((c) => c.minStage <= this.stage);
+    const customer = eligibleCustomers[Math.floor(Math.random() * eligibleCustomers.length)];
+
+    let itemId: ItemId;
+    if (forceItem) {
+      itemId = forceItem;
+    } else {
+      const unlockedItems = ITEM_ORDER.filter((id) => {
+        const def = ITEMS[id];
+        return def.stageRequired <= this.stage;
+      });
+      // Slight bias toward crafted products at higher stages
+      const crafted = unlockedItems.filter((id) => ITEMS[id].category === 'crafted');
+      if (crafted.length > 0 && Math.random() < 0.42) {
+        itemId = crafted[Math.floor(Math.random() * crafted.length)];
+      } else {
+        itemId = unlockedItems[Math.floor(Math.random() * unlockedItems.length)];
+      }
+    }
+
+    const def = ITEMS[itemId];
+    const quantity =
+      forceQty ??
+      (def.category === 'crafted'
+        ? 1 + (Math.random() < 0.35 && this.stage >= 2 ? 1 : 0)
+        : 2 + Math.floor(Math.random() * (this.stage >= 2 ? 3 : 2)));
+
+    const rewardCoins = Math.round(def.sellPrice * quantity * 1.48 + 15 * this.stage);
+    const timeLimit = def.category === 'crafted' ? 160 : 120;
+
+    let bonusSeed: { cropId: CropId; qty: number } | undefined;
+    if (Math.random() < 0.38) {
+      const unlockedCrops = CROP_ORDER.filter((c) => CROPS[c].stageRequired <= this.stage);
+      const cropId = unlockedCrops[Math.floor(Math.random() * unlockedCrops.length)];
+      bonusSeed = { cropId, qty: 1 + (Math.random() < 0.3 ? 1 : 0) };
+    }
+
+    return {
+      id: `ord_${this.nextOrderId++}`,
+      customerName: customer.name,
+      customerRole: customer.role,
+      itemId,
+      quantity,
+      rewardCoins,
+      bonusSeed,
+      timeLeft: timeLimit,
+      timeLimit,
+      stageTier: this.stage,
+    };
+  }
+
+  // --- PLAYER ACTIONS ---
+
+  public startGame(): void {
+    this.phase = 'playing';
+    this.setCameraPreset('overview');
+    sound.playCoin();
+    this.emitSnapshot();
+  }
+
+  public togglePause(): void {
+    if (this.phase === 'playing') {
+      this.phase = 'paused';
+    } else if (this.phase === 'paused') {
+      this.phase = 'playing';
+    }
+    this.emitSnapshot();
+  }
+
+  public dismissVictory(): void {
+    this.victoryDismissed = true;
+    this.phase = 'playing';
+    this.emitSnapshot();
+  }
+
+  public resetFarm(): void {
+    localStorage.removeItem(SAVE_KEY);
+    this.setupFreshFarm();
+    this.syncAllCellVisuals();
+    this.phase = 'playing';
+    this.setCameraPreset('overview');
+    this.pushToast('تم بدء مزرعة جديدة بنجاح.', 'info');
+    this.emitSnapshot();
+  }
+
+  public setTool(tool: ToolId): void {
+    this.activeTool = tool;
+    this.emitSnapshot();
+  }
+
+  public setSelectedSeed(cropId: CropId): void {
+    if (CROPS[cropId].stageRequired > this.stage) return;
+    this.selectedSeed = cropId;
+    if (this.activeTool !== 'smart') {
+      this.activeTool = 'smart';
+    }
+    this.emitSnapshot();
+  }
+
+  public setTimePreset(preset: TimePreset): void {
+    this.timePreset = preset;
+    if (preset === 'morning') this.timeOfDay = 0.34;
+    if (preset === 'golden') this.timeOfDay = 0.72;
+    if (preset === 'night') this.timeOfDay = 0.04;
+    this.updateLighting(0);
+    this.emitSnapshot();
+  }
+
+  public setSpeedMultiplier(mult: 1 | 2 | 4): void {
+    this.speedMultiplier = mult;
+    this.emitSnapshot();
+  }
+
+  public toggleMute(): void {
+    sound.toggleMute();
+    this.emitSnapshot();
+  }
+
+  public setCameraPreset(preset: CameraPreset): void {
+    if (preset === 'overview') {
+      this.cameraPosGoal = new THREE.Vector3(24.5, 20.5, 30.0);
+      this.cameraTargetGoal = new THREE.Vector3(0.8, 0.8, -0.5);
+    } else if (preset === 'fields') {
+      this.cameraPosGoal = new THREE.Vector3(0, 15.5, 16.5);
+      this.cameraTargetGoal = new THREE.Vector3(0, 0.3, 0);
+    } else if (preset === 'workshop') {
+      this.cameraPosGoal = new THREE.Vector3(-4.5, 8.2, 8.8);
+      this.cameraTargetGoal = new THREE.Vector3(-15.0, 2.1, -1.6);
+    } else if (preset === 'coop') {
+      this.cameraPosGoal = new THREE.Vector3(9.2, 7.6, 8.4);
+      this.cameraTargetGoal = new THREE.Vector3(17.2, 1.0, -2.0);
+    } else if (preset === 'pond') {
+      this.cameraPosGoal = new THREE.Vector3(8.0, 8.5, 22.8);
+      this.cameraTargetGoal = new THREE.Vector3(15.8, 0.6, 12.6);
+    } else if (preset === 'cattle') {
+      this.cameraPosGoal = new THREE.Vector3(-8.2, 8.2, 23.6);
+      this.cameraTargetGoal = new THREE.Vector3(-16.5, 1.2, 13.5);
+    } else if (preset === 'sheep') {
+      this.cameraPosGoal = new THREE.Vector3(-9.0, 8.2, -5.2);
+      this.cameraTargetGoal = new THREE.Vector3(-17.8, 1.0, -14.2);
+    } else if (preset === 'pigeons') {
+      this.cameraPosGoal = new THREE.Vector3(21.2, 10.6, -6.2);
+      this.cameraTargetGoal = new THREE.Vector3(12.5, 4.5, -14.8);
+    } else if (preset === 'oasis') {
+      this.cameraPosGoal = new THREE.Vector3(18.5, 8.2, 13.5);
+      this.cameraTargetGoal = new THREE.Vector3(25.2, 1.5, 3.2);
+    }
+  }
+
+  public harvestAllReady(): void {
+    let count = 0;
+    let goldenFound = 0;
+    for (let i = 0; i < this.cells.length; i++) {
+      if (this.cells[i].status === 'ready') {
+        if (this.cells[i].isGolden) goldenFound++;
+        this.harvestCell(i, true);
+        count++;
+      }
+    }
+    if (count > 0) {
+      sound.playHarvest(goldenFound > 0);
+      this.pushToast(
+        goldenFound > 0
+          ? `تم حصاد ${count} مربعات (${goldenFound} ذهبية نادرة!).`
+          : `تم حصاد ${count} مربعات.`,
+        goldenFound > 0 ? 'golden' : 'harvest',
+      );
+      this.saveProgress();
+      this.emitSnapshot();
+    } else {
+      this.pushToast('لا توجد محاصيل ناضجة للحصاد حالياً.', 'info');
+    }
+  }
+
+  public waterAllPlanted(): void {
+    let watered = 0;
+    for (let i = 0; i < this.cells.length; i++) {
+      const c = this.cells[i];
+      if ((c.status === 'planted' || c.status === 'growing') && !c.watered) {
+        c.watered = true;
+        c.waterTimer = 42;
+        this.syncCellVisual(i);
+        watered++;
+      }
+    }
+    if (watered > 0) {
+      sound.playWater();
+      this.pushToast(`تم ري ${watered} مربعات (نمو أسرع 1.75×).`, 'info');
+      this.emitSnapshot();
+    }
+  }
+
+  private getHabitatCenter(id: LivestockId): [number, number, number] {
+    switch (id) {
+      case 'chickens': return [15.2, 1.8, 1.4];
+      case 'ducks':
+      case 'geese':
+      case 'fish_pond': return [15.8, 1.8, 12.6];
+      case 'rabbits':
+      case 'quails':
+      case 'turkeys': return [18.5, 1.8, -5.0];
+      case 'goats':
+      case 'sheep': return [-17.8, 1.8, -14.2];
+      case 'pigeons': return [12.5, 6.2, -14.8];
+      case 'bees': return [-15.5, 1.8, 5.5];
+      case 'cattle': return [-16.5, 2.2, 13.5];
+      case 'camels': return [25.2, 2.6, 3.2];
+    }
+  }
+
+  public collectLivestock(id: LivestockId): void {
+    const def = LIVESTOCK[id];
+    const st = this.livestock[id];
+    if (!def || !st) return;
+    if (!st.unlocked) {
+      this.pushToast(`تُفتح حظيرة "${def.name}" في المرحلة ${def.stageRequired}.`, 'info');
+      return;
+    }
+    if (st.readyCount <= 0) {
+      this.pushToast(`${def.name}: الإنتاج قيد التحضير...`, 'info');
+      return;
+    }
+    const batches = st.readyCount;
+    const summary: string[] = [];
+    for (const y of def.yields) {
+      const gained = y.qty * batches;
+      this.inventory[y.itemId] = (this.inventory[y.itemId] ?? 0) + gained;
+      summary.push(`+${gained} ${ITEMS[y.itemId].name}`);
+    }
+    st.readyCount = 0;
+    const [bx, by, bz] = this.getHabitatCenter(id);
+    this.spawnBurst(bx, by, bz, new THREE.Color(def.accentColor).getHex(), 10);
+    this.syncCoopVisuals();
+    sound.playHarvest(false);
+    this.pushToast(`تم الجمع من ${def.name}: ${summary.join('، ')}`, 'harvest');
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public collectAllLivestock(): void {
+    let totalBatches = 0;
+    for (const id of LIVESTOCK_ORDER) {
+      const def = LIVESTOCK[id];
+      const st = this.livestock[id];
+      if (!st || !st.unlocked || st.readyCount <= 0) continue;
+      for (const y of def.yields) {
+        this.inventory[y.itemId] = (this.inventory[y.itemId] ?? 0) + y.qty * st.readyCount;
+      }
+      totalBatches += st.readyCount;
+      st.readyCount = 0;
+      const [bx, by, bz] = this.getHabitatCenter(id);
+      this.spawnBurst(bx, by, bz, new THREE.Color(def.accentColor).getHex(), 6);
+    }
+    if (totalBatches > 0) {
+      this.syncCoopVisuals();
+      sound.playHarvest(false);
+      this.pushToast(`تم جمع جميع منتجات الثروة الحيوانية (${totalBatches} دفعات).`, 'harvest');
+      this.saveProgress();
+      this.emitSnapshot();
+    } else {
+      this.pushToast('لا توجد منتجات حيوانية جاهزة حالياً.', 'info');
+    }
+  }
+
+  public collectCoopEggs(): void {
+    this.collectLivestock('chickens');
+  }
+
+  private interactCell(i: number): void {
+    const cell = this.cells[i];
+    if (!cell) return;
+    if (cell.status === 'locked') {
+      this.pushToast(`تقدّم للمرحلة ${this.stage + 1} لفتح مربعات جديدة.`, 'info');
+      return;
+    }
+
+    const { x, z } = this.cellWorldPos(cell.row, cell.col);
+
+    // Always allow instant harvest of ready crops regardless of tool
+    if (cell.status === 'ready') {
+      this.harvestCell(i, false);
+      this.saveProgress();
+      this.emitSnapshot();
+      return;
+    }
+
+    if (this.activeTool === 'harvest') {
+      this.pushToast('المحصول لم ينضج بعد.', 'info');
+      return;
+    }
+
+    if (this.activeTool === 'till') {
+      if (cell.status === 'empty') {
+        cell.status = 'tilled';
+        sound.playTill();
+        this.spawnBurst(x, 0.25, z, 0x6e4a2c, 6);
+        this.syncCellVisual(i);
+        this.emitSnapshot();
+      }
+      return;
+    }
+
+    if (this.activeTool === 'water') {
+      if (cell.status !== 'empty') {
+        cell.watered = true;
+        cell.waterTimer = 42;
+        sound.playWater();
+        this.spawnBurst(x, 0.4, z, 0x6bbbe8, 7);
+        this.syncCellVisual(i);
+        this.emitSnapshot();
+      }
+      return;
+    }
+
+    // Smart tool
+    if (cell.status === 'empty') {
+      cell.status = 'tilled';
+      sound.playTill();
+      this.spawnBurst(x, 0.25, z, 0x6e4a2c, 6);
+      this.syncCellVisual(i);
+      this.emitSnapshot();
+      return;
+    }
+
+    if (cell.status === 'tilled') {
+      this.plantCrop(i, this.selectedSeed);
+      return;
+    }
+
+    if ((cell.status === 'planted' || cell.status === 'growing') && !cell.watered) {
+      cell.watered = true;
+      cell.waterTimer = 42;
+      sound.playWater();
+      this.spawnBurst(x, 0.4, z, 0x6bbbe8, 7);
+      this.syncCellVisual(i);
+      this.emitSnapshot();
+    }
+  }
+
+  private plantCrop(i: number, cropId: CropId): void {
+    const cell = this.cells[i];
+    const def = CROPS[cropId];
+    if (def.stageRequired > this.stage) return;
+
+    const freeSeed = this.seedPouches[cropId] > 0;
+    if (!freeSeed && this.coins < def.seedCost) {
+      sound.playError();
+      this.pushToast(`تحتاج إلى ${def.seedCost} عملة لشراء بذور ${def.name}.`, 'warn');
+      return;
+    }
+
+    if (freeSeed) {
+      this.seedPouches[cropId] -= 1;
+    } else {
+      this.coins -= def.seedCost;
+    }
+
+    cell.status = 'planted';
+    cell.cropId = cropId;
+    cell.growthProgress = 0.04;
+    cell.visualForm = 'sprout';
+    cell.isGolden = Math.random() < def.goldenChance;
+    cell.rotationJitter = Math.random() * Math.PI * 2;
+    cell.scaleJitter = 0.92 + Math.random() * 0.16;
+
+    const { x, z } = this.cellWorldPos(cell.row, cell.col);
+    sound.playPlant();
+    this.spawnBurst(x, 0.25, z, 0x6a9a44, 6);
+    this.syncCellVisual(i);
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  private harvestCell(i: number, silent: boolean): void {
+    const cell = this.cells[i];
+    if (cell.status !== 'ready' || !cell.cropId) return;
+    const def = CROPS[cell.cropId];
+    const qty = def.yieldMin + Math.floor(Math.random() * (def.yieldMax - def.yieldMin + 1));
+
+    this.inventory[cell.cropId] += qty;
+    if (cell.isGolden) {
+      this.goldenInventory[cell.cropId] += 1;
+      this.goldenHarvests += 1;
+    }
+    this.totalHarvests += 1;
+
+    const { x, z } = this.cellWorldPos(cell.row, cell.col);
+    this.spawnBurst(
+      x,
+      0.7,
+      z,
+      cell.isGolden ? 0xf5c84a : new THREE.Color(def.palette.primary).getHex(),
+      cell.isGolden ? 14 : 9,
+    );
+
+    if (!silent) {
+      sound.playHarvest(cell.isGolden);
+      if (cell.isGolden) {
+        this.pushToast(`تم حصاد ${def.name} ذهبي نادر! (+${qty})`, 'golden');
+      } else {
+        this.pushToast(`+${qty} ${def.name}`, 'harvest');
+      }
+    }
+
+    cell.status = 'tilled';
+    cell.cropId = null;
+    cell.growthProgress = 0;
+    cell.isGolden = false;
+    cell.visualForm = 'sprout';
+    cell.watered = false;
+    cell.waterTimer = 0;
+    this.syncCellVisual(i);
+  }
+
+  public fulfillOrder(orderId: string): void {
+    const idx = this.orders.findIndex((o) => o.id === orderId);
+    if (idx === -1) return;
+    const ord = this.orders[idx];
+    if ((this.inventory[ord.itemId] ?? 0) < ord.quantity) {
+      sound.playError();
+      this.pushToast(`لا يوجد ما يكفي من ${ITEMS[ord.itemId].name} في المخزن.`, 'warn');
+      return;
+    }
+
+    this.inventory[ord.itemId] -= ord.quantity;
+    this.coins += ord.rewardCoins;
+    this.totalEarned += ord.rewardCoins;
+    this.totalOrdersFulfilled += 1;
+
+    if (ord.bonusSeed) {
+      this.seedPouches[ord.bonusSeed.cropId] += ord.bonusSeed.qty;
+    }
+
+    sound.playOrderComplete();
+    this.pushToast(
+      ord.bonusSeed
+        ? `تم تسليم الطلب! +${ord.rewardCoins} عملة و +${ord.bonusSeed.qty} بذور ${CROPS[ord.bonusSeed.cropId].name}`
+        : `تم تسليم الطلب! +${ord.rewardCoins} عملة`,
+      'order',
+    );
+    this.orders.splice(idx, 1);
+    this.orderRespawnTimer = 3.5;
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public sellItem(itemId: ItemId, qty = 1, sellGolden = false): void {
+    if (sellGolden) {
+      const avail = this.goldenInventory[itemId] ?? 0;
+      if (avail < 1 || (this.inventory[itemId] ?? 0) < 1) return;
+      this.goldenInventory[itemId] -= 1;
+      this.inventory[itemId] -= 1;
+      const gain = Math.round(ITEMS[itemId].sellPrice * 2.5);
+      this.coins += gain;
+      this.totalEarned += gain;
+      sound.playCoin();
+      this.pushToast(`تم بيع ${ITEMS[itemId].name} ذهبي مقابل ${gain} عملة`, 'golden');
+      this.saveProgress();
+      this.emitSnapshot();
+      return;
+    }
+
+    const have = this.inventory[itemId] ?? 0;
+    const sellCount = Math.min(have, qty);
+    if (sellCount <= 0) return;
+    this.inventory[itemId] -= sellCount;
+    const gain = ITEMS[itemId].sellPrice * sellCount;
+    this.coins += gain;
+    this.totalEarned += gain;
+    sound.playCoin();
+    this.pushToast(`تم بيع ${sellCount} ${ITEMS[itemId].name} مقابل ${gain} عملة`, 'info');
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public startCraft(recipeId: ProductId): void {
+    const recipe = RECIPE_BY_ID[recipeId];
+    if (!recipe || recipe.stageRequired > this.stage) return;
+
+    const maxSlots = STAGES[this.stage - 1].workshopSlots;
+    const freeSlot = this.craftingSlots.find((s) => s.slotIndex < maxSlots && !s.recipeId);
+    if (!freeSlot) {
+      sound.playError();
+      this.pushToast('جميع خانات الورشة مشغولة حالياً.', 'warn');
+      return;
+    }
+
+    for (const ing of recipe.ingredients) {
+      if ((this.inventory[ing.itemId] ?? 0) < ing.qty) {
+        sound.playError();
+        this.pushToast(`تحتاج إلى ${ing.qty} ${ITEMS[ing.itemId].name}.`, 'warn');
+        return;
+      }
+    }
+
+    for (const ing of recipe.ingredients) {
+      this.inventory[ing.itemId] -= ing.qty;
+    }
+
+    freeSlot.recipeId = recipeId;
+    freeSlot.elapsed = 0;
+    freeSlot.duration = recipe.craftSeconds;
+    freeSlot.progress = 0;
+    freeSlot.ready = false;
+
+    sound.playCraftStart();
+    this.pushToast(`جارٍ تجهيز ${recipe.name}...`, 'craft');
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public collectCraftSlot(slotIndex: number): void {
+    const slot = this.craftingSlots[slotIndex];
+    if (!slot || !slot.recipeId || !slot.ready) return;
+    const recipe = RECIPE_BY_ID[slot.recipeId];
+    this.inventory[slot.recipeId] += recipe.outputQty;
+    this.totalCrafted += recipe.outputQty;
+    slot.recipeId = null;
+    slot.elapsed = 0;
+    slot.progress = 0;
+    slot.ready = false;
+    sound.playHarvest(false);
+    this.pushToast(`تم استلام ${recipe.name}.`, 'craft');
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  public upgradeStage(): void {
+    const next = STAGES[this.stage];
+    if (!next) return;
+    if (
+      this.coins < next.coinsRequired ||
+      this.totalOrdersFulfilled < next.ordersRequired ||
+      this.totalHarvests < next.harvestsRequired
+    ) {
+      sound.playError();
+      return;
+    }
+
+    this.coins -= next.coinsRequired;
+    this.stage = next.stage;
+
+    // Unlock new ring of farm plots!
+    for (let i = 0; i < this.cells.length; i++) {
+      const c = this.cells[i];
+      if (c.status === 'locked' && isCellUnlockedForStage(c.row, c.col, this.stage)) {
+        c.status = 'tilled';
+        const { x, z } = this.cellWorldPos(c.row, c.col);
+        this.spawnBurst(x, 0.35, z, 0xe8b94d, 5);
+        this.syncCellVisual(i);
+      }
+    }
+
+    // Unlock newly eligible livestock habitats with a welcoming starter batch!
+    const unlockedAnimals: string[] = [];
+    for (const id of LIVESTOCK_ORDER) {
+      const def = LIVESTOCK[id];
+      const st = this.livestock[id];
+      if (st && !st.unlocked && def.stageRequired <= this.stage) {
+        st.unlocked = true;
+        st.readyCount = 1;
+        unlockedAnimals.push(def.name);
+        const [bx, by, bz] = this.getHabitatCenter(id);
+        this.spawnBurst(bx, by, bz, new THREE.Color(def.accentColor).getHex(), 12);
+      }
+    }
+    this.syncLivestockBeacons();
+
+    // Grant starter gift seeds for newly unlocked crops
+    CROP_ORDER.forEach((cid) => {
+      if (CROPS[cid].stageRequired === this.stage) {
+        this.seedPouches[cid] += 3;
+      }
+    });
+
+    sound.playStageUpgrade();
+    this.pushToast(
+      unlockedAnimals.length > 0
+        ? `مبروك! المرحلة ${this.stage}: ${next.name} — فُتح: ${unlockedAnimals.join('، ')}`
+        : `مبروك! تم الترقية للمرحلة ${this.stage}: ${next.name}!`,
+      'stage',
+    );
+
+    if (this.stage === STAGES.length && !this.victoryDismissed) {
+      this.phase = 'victory';
+    }
+
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
+  private pushToast(text: string, kind: ToastMessage['kind']): void {
+    const id = this.nextToastId++;
+    this.toasts.push({ id, text, kind });
+    if (this.toasts.length > 4) this.toasts.shift();
+    window.setTimeout(() => {
+      this.toasts = this.toasts.filter((t) => t.id !== id);
+      if (!this.disposed) this.emitSnapshot();
+    }, 3400);
+  }
+
+  // --- SIMULATION TICK ---
+
+  private stepSimulation(dt: number): void {
+    this.elapsedSec += dt;
+    this.grassUniformTime.value = this.elapsedSec;
+
+    // Windmill & workshop continuous mechanical animation
+    if (this.windmillRotor) {
+      this.windmillRotor.rotation.z -= dt * 0.65;
+    }
+    const isCrafting = this.craftingSlots.some((s) => s.recipeId && !s.ready);
+    if (this.workshopGear) {
+      this.workshopGear.rotation.x += dt * (isCrafting ? 1.85 : 0.28);
+    }
+
+    // Animated pecking hens
+    for (let i = 0; i < this.coopChickens.length; i++) {
+      const hen = this.coopChickens[i];
+      const bob = Math.sin(this.elapsedSec * (3.2 + i * 0.6) + i * 1.9);
+      hen.rotation.x = Math.max(0, bob) * 0.36;
+      hen.rotation.y += Math.sin(this.elapsedSec * 0.4 + i) * dt * 0.25;
+    }
+
+    // Animate all Arab/Islamic heritage livestock, birds, fish & beacons
+    for (const ent of this.animatedEntities) {
+      const t = this.elapsedSec * ent.orbitSpeed + ent.phase;
+      if (ent.kind === 'fish') {
+        ent.obj.position.x = Math.cos(t) * ent.orbitRadius * 1.15;
+        ent.obj.position.z = Math.sin(t) * ent.orbitRadius * 0.84;
+        ent.obj.rotation.y = Math.atan2(-Math.sin(t) * 1.15, Math.cos(t) * 0.84);
+      } else if (ent.kind === 'duck') {
+        ent.obj.position.x = Math.cos(t) * ent.orbitRadius * 1.12;
+        ent.obj.position.z = Math.sin(t) * ent.orbitRadius * 0.82;
+        ent.obj.position.y = ent.basePos.y + Math.sin(this.elapsedSec * 2.4 + ent.phase) * 0.03;
+        ent.obj.rotation.y = Math.atan2(-Math.sin(t) * 1.12, Math.cos(t) * 0.82);
+      } else if (ent.kind === 'pigeon') {
+        ent.obj.position.x = Math.cos(t) * ent.orbitRadius;
+        ent.obj.position.z = Math.sin(t) * ent.orbitRadius;
+        ent.obj.position.y = ent.basePos.y + Math.sin(t * 2.1) * 0.38;
+        ent.obj.rotation.y = Math.atan2(-Math.sin(t), Math.cos(t));
+      } else if (ent.kind === 'rabbit') {
+        const hop = Math.abs(Math.sin(this.elapsedSec * 3.1 + ent.phase));
+        ent.obj.position.y = ent.basePos.y + hop * 0.14;
+        ent.obj.position.x = ent.basePos.x + Math.sin(t) * ent.orbitRadius;
+      } else if (ent.kind === 'goose') {
+        ent.obj.position.x = ent.basePos.x + Math.sin(t) * ent.orbitRadius;
+        ent.obj.rotation.y = Math.cos(t) >= 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+      } else if (ent.kind === 'quail' || ent.kind === 'turkey') {
+        ent.obj.rotation.x = Math.max(0, Math.sin(this.elapsedSec * 2.8 + ent.phase)) * 0.22;
+        ent.obj.position.x = ent.basePos.x + Math.sin(t) * ent.orbitRadius;
+      } else if (ent.kind === 'cow' || ent.kind === 'sheep' || ent.kind === 'goat' || ent.kind === 'camel') {
+        // Calm grazing breath & subtle head/body turn
+        ent.obj.position.y = ent.basePos.y + Math.sin(this.elapsedSec * 1.4 + ent.phase) * 0.02;
+        ent.obj.rotation.y += Math.sin(this.elapsedSec * 0.35 + ent.phase) * dt * 0.08;
+      }
+    }
+
+    // Rotate & gently float ready amber beacons over livestock habitats
+    for (const id of Object.keys(this.livestockIndicators) as LivestockId[]) {
+      const b = this.livestockIndicators[id];
+      if (b && b.visible) {
+        b.rotation.y += dt * 1.8;
+        b.scale.setScalar(0.92 + Math.sin(this.elapsedSec * 3.6) * 0.12);
+      }
+    }
+
+    // Gentle pond water shimmer
+    if (this.pondWaterMesh) {
+      const wm = this.pondWaterMesh.material as THREE.MeshPhysicalMaterial;
+      wm.roughness = 0.08 + Math.sin(this.elapsedSec * 1.6) * 0.02;
+    }
+
+    // Chimney smoke puffs
+    this.smokeSpawnTimer += dt;
+    if (this.smokeSpawnTimer >= (isCrafting ? 0.32 : 0.85)) {
+      this.smokeSpawnTimer = 0;
+      this.spawnChimneySmoke();
+    }
+
+    // Update particles
+    for (const p of this.particles) {
+      if (!p.active) continue;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+      p.vel.y -= p.gravity * dt;
+      p.mesh.position.addScaledVector(p.vel, dt);
+      const t = p.life / p.maxLife;
+      if (p.isSmoke) {
+        p.mesh.lookAt(this.camera.position);
+        p.mesh.scale.setScalar(0.55 + t * 1.8);
+        (p.mesh.material as THREE.MeshBasicMaterial).opacity = (1 - t) * 0.45;
+      } else {
+        p.mesh.rotation.x += dt * 5;
+        p.mesh.rotation.y += dt * 4;
+        (p.mesh.material as THREE.MeshStandardMaterial).opacity = 1 - t;
+      }
+    }
+
+    // Crop pop-in damping + gentle harvest-ready sway
+    for (let i = 0; i < this.cellVisuals.length; i++) {
+      const vis = this.cellVisuals[i];
+      if (Math.abs(vis.popScale - 1) > 0.005) {
+        vis.popScale = THREE.MathUtils.damp(vis.popScale, 1, 10, dt);
+        vis.cropHolder.scale.setScalar(vis.popScale);
+      }
+      if (this.cells[i].status === 'ready') {
+        vis.cropHolder.rotation.z = Math.sin(this.elapsedSec * 2.4 + i * 0.7) * 0.04;
+      } else {
+        vis.cropHolder.rotation.z = 0;
+      }
+    }
+
+    // Dynamic day/night cycle & lighting
+    if (this.phase === 'playing' && this.timePreset === 'auto') {
+      this.timeOfDay += (dt * this.speedMultiplier) / 140; // ~2.3 min full day cycle
+      if (this.timeOfDay >= 1) {
+        this.timeOfDay -= 1;
+        this.day += 1;
+      }
+    }
+    this.updateLighting(dt);
+
+    // Title Screen cinematic camera orbit showcasing the full heritage oasis
+    if (this.phase === 'title') {
+      this.titleOrbitAngle += dt * 0.08;
+      this.camera.position.set(
+        Math.cos(this.titleOrbitAngle) * 32,
+        15.8 + Math.sin(this.titleOrbitAngle * 0.6) * 2.0,
+        Math.sin(this.titleOrbitAngle) * 32,
+      );
+      this.controls.target.set(0.5, 1.4, -1.0);
+      this.controls.update();
+      return;
+    }
+
+    if (this.phase !== 'playing') {
+      this.controls.update();
+      return;
+    }
+
+    // Smooth camera preset glide
+    if (this.cameraPosGoal && this.cameraTargetGoal) {
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this.cameraPosGoal.x, 5.5, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this.cameraPosGoal.y, 5.5, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, this.cameraPosGoal.z, 5.5, dt);
+      this.controls.target.x = THREE.MathUtils.damp(this.controls.target.x, this.cameraTargetGoal.x, 5.5, dt);
+      this.controls.target.y = THREE.MathUtils.damp(this.controls.target.y, this.cameraTargetGoal.y, 5.5, dt);
+      this.controls.target.z = THREE.MathUtils.damp(this.controls.target.z, this.cameraTargetGoal.z, 5.5, dt);
+      if (this.camera.position.distanceTo(this.cameraPosGoal) < 0.08) {
+        this.cameraPosGoal = null;
+        this.cameraTargetGoal = null;
+      }
+    }
+
+    // WASD / Arrow camera panning
+    this.applyKeyboardPan(dt);
+    this.controls.update();
+
+    // Gameplay simulation scaled by speedMultiplier
+    const simDt = dt * this.speedMultiplier;
+
+    // 1. Grow crops
+    for (let i = 0; i < this.cells.length; i++) {
+      const cell = this.cells[i];
+      if (!cell.cropId || cell.status === 'ready') continue;
+      if (cell.watered) {
+        cell.waterTimer -= simDt;
+        if (cell.waterTimer <= 0) {
+          cell.watered = false;
+          cell.waterTimer = 0;
+        }
+      }
+      const def = CROPS[cell.cropId];
+      const rate = (cell.watered ? 1.75 : 1.0) / def.growSeconds;
+      cell.growthProgress = Math.min(1, cell.growthProgress + simDt * rate);
+
+      let nextForm: VisualGrowthStage = 'sprout';
+      if (cell.growthProgress >= 1) {
+        cell.status = 'ready';
+        nextForm = cell.isGolden ? 'golden' : 'fruiting';
+      } else if (cell.growthProgress >= 0.48) {
+        cell.status = 'growing';
+        nextForm = 'mature';
+      } else {
+        cell.status = 'planted';
+        nextForm = 'sprout';
+      }
+      cell.visualForm = nextForm;
+      this.syncCellVisual(i);
+    }
+
+    // 2. All 13 halal livestock & aquaculture habitats passive production
+    let livestockReadyChanged = false;
+    for (const id of LIVESTOCK_ORDER) {
+      const def = LIVESTOCK[id];
+      const st = this.livestock[id];
+      if (!st || !st.unlocked) continue;
+      if (st.readyCount < def.maxStored) {
+        st.elapsed += simDt;
+        st.progress = Math.min(1, st.elapsed / def.intervalSeconds);
+        if (st.elapsed >= def.intervalSeconds) {
+          st.elapsed -= def.intervalSeconds;
+          st.readyCount += 1;
+          st.progress = 0;
+          livestockReadyChanged = true;
+          this.pushToast(`إنتاج جاهز في ${def.name}!`, 'info');
+        }
+      } else {
+        st.progress = 1;
+      }
+    }
+    if (livestockReadyChanged) {
+      this.syncCoopVisuals();
+    }
+
+    // 3. Crafting slots
+    for (const slot of this.craftingSlots) {
+      if (!slot.recipeId || slot.ready) continue;
+      slot.elapsed += simDt;
+      slot.progress = Math.min(1, slot.elapsed / slot.duration);
+      if (slot.progress >= 1) {
+        slot.ready = true;
+        sound.playCraftReady();
+        this.pushToast(`${RECIPE_BY_ID[slot.recipeId].name} جاهز للاستلام!`, 'craft');
+        this.emitSnapshot();
+      }
+    }
+
+    // 4. Orders timer & replenishment
+    for (let i = this.orders.length - 1; i >= 0; i--) {
+      this.orders[i].timeLeft -= dt; // order countdown in real seconds so speed-up helps player!
+      if (this.orders[i].timeLeft <= 0) {
+        this.orders.splice(i, 1);
+      }
+    }
+    if (this.orders.length < MAX_ACTIVE_ORDERS) {
+      this.orderRespawnTimer -= dt;
+      if (this.orderRespawnTimer <= 0) {
+        this.orders.push(this.generateOrder());
+        this.orderRespawnTimer = 6.5;
+      }
+    }
+
+    // Autosave every 12s
+    this.saveAccum += dt;
+    if (this.saveAccum >= 12) {
+      this.saveAccum = 0;
+      this.saveProgress();
+    }
+
+    // Throttled HUD updates (~8Hz)
+    this.hudAccum += dt;
+    if (this.hudAccum >= 0.125) {
+      this.hudAccum = 0;
+      this.emitSnapshot();
+    }
+  }
+
+  private updateLighting(dt: number): void {
+    const t = this.timeOfDay; // 0 = midnight, 0.25 = dawn, 0.5 = noon, 0.75 = sunset
+    const sunAngle = (t - 0.25) * Math.PI * 2;
+    const elev = Math.sin(sunAngle); // -1..1
+    const horiz = Math.cos(sunAngle);
+    _sunPos.set(horiz * 44, elev * 40, 18 + Math.sin(sunAngle * 0.5) * 10);
+    this.sunLight.position.copy(_sunPos);
+    this.skyMat.uniforms.uSunDir.value.copy(_sunPos).normalize();
+
+    const dayFactor = THREE.MathUtils.smoothstep(elev, -0.15, 0.35);
+    const goldenFactor = Math.exp(-Math.pow((elev - 0.12) / 0.22, 2)) * (elev > -0.18 ? 1 : 0);
+    const nightFactor = 1 - dayFactor;
+
+    // Sky colors
+    _color.copy(SKY_NIGHT_ZENITH).lerp(SKY_NOON_ZENITH, dayFactor);
+    _color.lerp(SKY_GOLDEN_ZENITH, goldenFactor * 0.68);
+    this.skyMat.uniforms.uZenith.value.copy(_color);
+
+    _colorB.copy(SKY_NIGHT_HORIZON).lerp(SKY_NOON_HORIZON, dayFactor);
+    _colorB.lerp(SKY_GOLDEN_HORIZON, goldenFactor * 0.85);
+    this.skyMat.uniforms.uHorizon.value.copy(_colorB);
+
+    this.fog.color.copy(_colorB);
+    this.fog.density = 0.007 + nightFactor * 0.0045;
+
+    // Sun & Moon intensities
+    this.sunLight.intensity = dayFactor * 2.55 + goldenFactor * 0.6;
+    this.sunLight.color.setHex(0xfff4dd).lerp(_color.setHex(0xff9c4c), goldenFactor * 0.72);
+    this.skyMat.uniforms.uSunStrength.value = Math.max(0, THREE.MathUtils.clamp(elev * 3 + 0.3, 0, 1));
+    this.skyMat.uniforms.uSunColor.value.copy(this.sunLight.color);
+
+    this.moonLight.intensity = nightFactor * 0.82;
+    this.hemiLight.intensity = 0.32 + dayFactor * 0.55;
+    this.hemiLight.color.setHex(0x3a4d7a).lerp(_color.setHex(0xb4d8f5), dayFactor);
+    this.hemiLight.groundColor.setHex(0x1f211c).lerp(_color.setHex(0x5b5036), dayFactor);
+
+    // Stars & Night Fireflies
+    (this.stars.material as THREE.PointsMaterial).opacity = Math.max(0, (nightFactor - 0.25) * 1.15);
+    const ffMat = this.fireflies.material as THREE.PointsMaterial;
+    ffMat.opacity = nightFactor * 0.75 * (0.65 + 0.35 * Math.sin(this.elapsedSec * 2.2));
+    if (dt > 0) {
+      this.fireflies.rotation.y += dt * 0.04;
+    }
+
+    // Warm brass lanterns & glowing windows turn on naturally at dusk/night!
+    const lampGlow = 0.05 + nightFactor * 2.8 + goldenFactor * 1.1;
+    this.mats.windowGlow.emissiveIntensity = 0.06 + nightFactor * 1.85 + goldenFactor * 0.7;
+    for (const light of this.warmLights) {
+      light.intensity = lampGlow;
+    }
+  }
+
+  private applyKeyboardPan(dt: number): void {
+    const speed = 13.5 * dt;
+    let moveX = 0;
+    let moveZ = 0;
+    if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) moveZ -= 1;
+    if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) moveZ += 1;
+    if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) moveX -= 1;
+    if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) moveX += 1;
+    if (moveX === 0 && moveZ === 0) return;
+
+    this.cameraPosGoal = null;
+    this.cameraTargetGoal = null;
+
+    this.camera.getWorldDirection(_vec3);
+    _vec3.y = 0;
+    _vec3.normalize();
+    _vec3B.crossVectors(_vec3, THREE.Object3D.DEFAULT_UP).normalize();
+
+    _vec3.multiplyScalar(-moveZ * speed).addScaledVector(_vec3B, moveX * speed);
+    this.camera.position.add(_vec3);
+    this.controls.target.add(_vec3);
+    this.controls.target.x = THREE.MathUtils.clamp(this.controls.target.x, -30, 30);
+    this.controls.target.z = THREE.MathUtils.clamp(this.controls.target.z, -30, 30);
+  }
+
+  // --- EVENTS & RAYCASTING ---
+
+  private onResize = (): void => {
+    const w = Math.max(this.container.clientWidth, 1);
+    const h = Math.max(this.container.clientHeight, 1);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private updatePointerNdc(e: PointerEvent): void {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  }
+
+  private onPointerMove = (e: PointerEvent): void => {
+    this.updatePointerNdc(e);
+    if (this.phase !== 'playing') {
+      this.hoverIndicator.visible = false;
+      return;
+    }
+    const now = performance.now();
+    if (now - this.lastRaycastMs < 40) return;
+    this.lastRaycastMs = now;
+
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const cellHits = this.raycaster.intersectObjects(this.cellHitMeshes, false);
+    if (cellHits.length > 0) {
+      const idx = cellHits[0].object.userData.cellIndex as number;
+      this.hoveredCellIndex = idx;
+      const cell = this.cells[idx];
+      const { x, z } = this.cellWorldPos(cell.row, cell.col);
+      this.hoverIndicator.position.set(x, 0.21, z);
+      this.hoverIndicator.visible = true;
+      (this.hoverIndicator.material as THREE.MeshBasicMaterial).color.setHex(
+        cell.status === 'ready' ? 0xf5c84a : cell.status === 'locked' ? 0x808078 : 0x7ab362,
+      );
+      this.renderer.domElement.style.cursor = cell.status === 'locked' ? 'default' : 'pointer';
+      return;
+    }
+
+    this.hoveredCellIndex = null;
+    this.hoverIndicator.visible = false;
+
+    const structureHits = this.raycaster.intersectObjects(
+      [...this.workshopHitMeshes, ...this.livestockHitMeshes],
+      false,
+    );
+    this.renderer.domElement.style.cursor = structureHits.length > 0 ? 'pointer' : 'grab';
+  };
+
+  private onPointerDown = (e: PointerEvent): void => {
+    this.pointerDownPos = { x: e.clientX, y: e.clientY };
+  };
+
+  private onPointerUp = (e: PointerEvent): void => {
+    if (this.phase !== 'playing' || e.button !== 0) return;
+    const dx = e.clientX - this.pointerDownPos.x;
+    const dy = e.clientY - this.pointerDownPos.y;
+    if (Math.hypot(dx, dy) > 6) return; // Ignore orbit drags
+
+    this.updatePointerNdc(e);
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+    const cellHits = this.raycaster.intersectObjects(this.cellHitMeshes, false);
+    if (cellHits.length > 0) {
+      const idx = cellHits[0].object.userData.cellIndex as number;
+      this.interactCell(idx);
+      return;
+    }
+
+    const livestockHits = this.raycaster.intersectObjects(this.livestockHitMeshes, false);
+    if (livestockHits.length > 0) {
+      const lid = livestockHits[0].object.userData.livestockId as LivestockId | undefined;
+      if (lid) {
+        this.collectLivestock(lid);
+        return;
+      }
+    }
+
+    const wsHits = this.raycaster.intersectObjects(this.workshopHitMeshes, false);
+    if (wsHits.length > 0) {
+      this.callbacks.onOpenCraft();
+    }
+  };
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    if (e.code === 'Escape') {
+      if (this.phase === 'playing' || this.phase === 'paused') {
+        this.togglePause();
+      }
+      return;
+    }
+    if (this.phase === 'title' && (e.code === 'Enter' || e.code === 'Space')) {
+      e.preventDefault();
+      this.startGame();
+      return;
+    }
+    this.heldKeys.add(e.code);
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.heldKeys.delete(e.code);
+  };
+
+  private onBlur = (): void => {
+    this.heldKeys.clear();
+  };
+
+  private onContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  private bindEvents(): void {
+    const dom = this.renderer.domElement;
+    window.addEventListener('resize', this.onResize);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+    dom.addEventListener('pointermove', this.onPointerMove);
+    dom.addEventListener('pointerdown', this.onPointerDown);
+    dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('webglcontextlost', this.onContextLost);
+  }
+
+  // --- SNAPSHOT ---
+
+  public emitSnapshot(): void {
+    const stageDef = STAGES[this.stage - 1];
+    const nextStageDef = STAGES[this.stage] ?? null;
+    const canUpgradeStage =
+      nextStageDef !== null &&
+      this.coins >= nextStageDef.coinsRequired &&
+      this.totalOrdersFulfilled >= nextStageDef.ordersRequired &&
+      this.totalHarvests >= nextStageDef.harvestsRequired;
+
+    let unlockedPlotCount = 0;
+    let readyCropCount = 0;
+    let emptyTilledCount = 0;
+    let growingCount = 0;
+    for (const c of this.cells) {
+      if (c.status !== 'locked') unlockedPlotCount++;
+      if (c.status === 'ready') readyCropCount++;
+      if (c.status === 'tilled' || c.status === 'empty') emptyTilledCount++;
+      if (c.status === 'planted' || c.status === 'growing') growingCount++;
+    }
+
+    const hc = this.hoveredCellIndex !== null ? this.cells[this.hoveredCellIndex] : null;
+
+    const livestockList: LivestockState[] = LIVESTOCK_ORDER.map((id) => ({
+      ...(this.livestock[id] ?? {
+        id,
+        unlocked: LIVESTOCK[id].stageRequired <= this.stage,
+        readyCount: 0,
+        elapsed: 0,
+        progress: 0,
+      }),
+    }));
+    const totalLivestockReady = livestockList.reduce(
+      (sum, s) => sum + (s.unlocked ? s.readyCount : 0),
+      0,
+    );
+    const chickens = this.livestock.chickens;
+
+    this.callbacks.onSnapshot({
+      phase: this.phase,
+      coins: this.coins,
+      totalEarned: this.totalEarned,
+      totalHarvests: this.totalHarvests,
+      totalOrdersFulfilled: this.totalOrdersFulfilled,
+      totalCrafted: this.totalCrafted,
+      goldenHarvests: this.goldenHarvests,
+      day: this.day,
+      timeOfDay: this.timeOfDay,
+      timePreset: this.timePreset,
+      speedMultiplier: this.speedMultiplier,
+      stage: this.stage,
+      totalStages: STAGES.length,
+      stageDef,
+      nextStageDef,
+      canUpgradeStage,
+      victoryDismissed: this.victoryDismissed,
+      activeTool: this.activeTool,
+      selectedSeed: this.selectedSeed,
+      muted: sound.isMuted(),
+      inventory: { ...this.inventory },
+      goldenInventory: { ...this.goldenInventory },
+      seedPouches: { ...this.seedPouches },
+      orders: this.orders.map((o) => ({ ...o })),
+      craftingSlots: this.craftingSlots.map((s) => ({ ...s })),
+      livestock: livestockList,
+      totalLivestockReady,
+      coopEggsReady: chickens?.readyCount ?? 0,
+      coopMaxEggs: LIVESTOCK.chickens.maxStored,
+      coopProgress: chickens?.progress ?? 0,
+      unlockedPlotCount,
+      readyCropCount,
+      emptyTilledCount,
+      growingCount,
+      hoveredCell: hc
+        ? {
+            row: hc.row,
+            col: hc.col,
+            status: hc.status,
+            cropId: hc.cropId,
+            progress: hc.growthProgress,
+            watered: hc.watered,
+            isGolden: hc.isGolden,
+          }
+        : null,
+      toasts: [...this.toasts],
+    });
+  }
+
+  // --- LOOP (with Software WebGL pacing via fenceSync) ---
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    if (!gl || !gl.fenceSync) {
+      this.frameId = window.setTimeout(cb, 80);
+      return;
+    }
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (this.disposed) {
+        if (sync) gl.deleteSync(sync);
+        return;
+      }
+      const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 6);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 6);
+  }
+
+  private scheduleNextFrame(): void {
+    if (this.disposed) return;
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+    const now = performance.now();
+    const rawDt = (now - this.lastTimeMs) / 1000;
+    this.lastTimeMs = now;
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+    this.stepSimulation(dt);
+    this.renderer.render(this.scene, this.camera);
+    this.scheduleNextFrame();
+  };
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    window.clearTimeout(this.frameId);
+    this.saveProgress();
+
+    const dom = this.renderer.domElement;
+    window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    dom.removeEventListener('pointermove', this.onPointerMove);
+    dom.removeEventListener('pointerdown', this.onPointerDown);
+    dom.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('webglcontextlost', this.onContextLost);
+
+    this.controls.dispose();
+    this.factory.dispose();
+    this.mats.dispose();
+    this.textures.dispose();
+    this.renderer.dispose();
+    if (dom.parentNode === this.container) {
+      this.container.removeChild(dom);
+    }
+  }
+}
+
+export { RECIPES };

@@ -1,0 +1,347 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowUpCircle,
+  Coins,
+  Pause,
+  Play,
+  RotateCcw,
+  Sun,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { BottomDock, DockTab } from './components/BottomDock';
+import { OrdersPanel } from './components/OrdersPanel';
+import { TitleScreen } from './components/TitleScreen';
+import { CROPS } from './game/data';
+import { HarvestRealmsEngine } from './game/engine';
+import { HudSnapshot } from './game/types';
+
+function formatClock(timeOfDay: number): string {
+  const totalMinutes = Math.floor(timeOfDay * 24 * 60);
+  const h24 = Math.floor(totalMinutes / 60) % 24;
+  const m = totalMinutes % 60;
+  const period = h24 >= 12 ? 'م' : 'ص';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return `${h12}:${m.toString().padStart(2, '0')} ${period}`;
+}
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<HarvestRealmsEngine | null>(null);
+  const [snap, setSnap] = useState<HudSnapshot | null>(null);
+  const [ordersOpen, setOrdersOpen] = useState(true);
+  const [dockOpen, setDockOpen] = useState(true);
+  const [dockTab, setDockTab] = useState<DockTab>('seeds');
+  const [hasSave, setHasSave] = useState(false);
+
+  useEffect(() => {
+    try {
+      setHasSave(Boolean(localStorage.getItem('harvest_realms_save_v2')));
+    } catch {
+      setHasSave(false);
+    }
+
+    const container = mountRef.current;
+    if (!container) return;
+
+    const engine = new HarvestRealmsEngine(container, {
+      onSnapshot: (next) => setSnap(next),
+      onOpenCraft: () => {
+        setDockOpen(true);
+        setDockTab('craft');
+      },
+    });
+    engineRef.current = engine;
+
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'h' || e.key === 'H') {
+        setDockOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      engine.dispose();
+      engineRef.current = null;
+    };
+  }, []);
+
+  const engine = engineRef.current;
+
+  return (
+    <div dir="rtl" className="relative h-screen w-screen overflow-hidden bg-[#141712]">
+      {/* Isolated WebGL Canvas Container */}
+      <div ref={mountRef} className="absolute inset-0 h-full w-full" />
+
+      {/* Title Screen over live orbiting 3D farm */}
+      {snap?.phase === 'title' && (
+        <TitleScreen
+          hasSave={hasSave}
+          onStart={() => engine?.startGame()}
+          onReset={() => engine?.resetFarm()}
+        />
+      )}
+
+      {/* Active Gameplay HUD */}
+      {snap && snap.phase !== 'title' && (
+        <div className="pointer-events-none fixed inset-0 z-10">
+          {/* Top-Right Compact Status Bar (RTL primary corner) */}
+          <div className="pointer-events-auto fixed right-4 top-3 flex flex-wrap items-center gap-3 rounded-lg border border-[#f4f1e8]/12 bg-[#141712]/92 px-3.5 py-2 shadow-lg">
+            {/* Coins */}
+            <div className="flex items-center gap-1.5 pl-3 border-l border-[#f4f1e8]/12">
+              <Coins className="h-4 w-4 text-[#e2a735]" />
+              <span className="font-mono-num text-sm font-semibold text-[#f6e3a8]">
+                {snap.coins.toLocaleString()}
+              </span>
+            </div>
+
+            {/* Stage Indicator */}
+            <div className="flex items-center gap-2 pl-3 border-l border-[#f4f1e8]/12">
+              <div className="leading-tight">
+                <div className="text-xs font-bold text-[#f4f1e8]">
+                  مرحلة {snap.stage} من {snap.totalStages} · {snap.stageDef.name}
+                </div>
+                <div className="font-mono-num text-[10px] text-[#a7a293]">
+                  {snap.unlockedPlotCount} مربع · {snap.stageDef.workshopSlots} خانات للورشة
+                </div>
+              </div>
+              {snap.nextStageDef && (
+                <button
+                  type="button"
+                  disabled={!snap.canUpgradeStage}
+                  onClick={() => engine?.upgradeStage()}
+                  title={`المرحلة التالية: ${snap.nextStageDef.name} (${snap.nextStageDef.coinsRequired} عملة، ${snap.nextStageDef.ordersRequired} طلبات، ${snap.nextStageDef.harvestsRequired} حصاد)`}
+                  className={`flex cursor-pointer items-center gap-1 rounded px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                    snap.canUpgradeStage
+                      ? 'bg-[#e2a735] text-[#171812] hover:bg-[#eab64d]'
+                      : 'cursor-default border border-[#f4f1e8]/12 bg-[#1d2119] text-[#a9a495]'
+                  }`}
+                >
+                  <ArrowUpCircle className="h-3.5 w-3.5" />
+                  <span className="font-mono-num">
+                    {snap.canUpgradeStage
+                      ? `ترقية للمرحلة ${snap.nextStageDef.stage}`
+                      : `${snap.totalOrdersFulfilled}/${snap.nextStageDef.ordersRequired} طلب · ${snap.totalHarvests}/${snap.nextStageDef.harvestsRequired} حصاد · ${snap.nextStageDef.coinsRequired}`}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            {/* Day & Clock */}
+            <div className="flex items-center gap-1.5 text-xs text-[#d6d0c0]">
+              <Sun className="h-3.5 w-3.5 text-[#e2a735]" />
+              <span className="font-mono-num">
+                اليوم {snap.day} · {formatClock(snap.timeOfDay)}
+              </span>
+            </div>
+          </div>
+
+          {/* Top-Left Utility Controls */}
+          <div className="pointer-events-auto fixed left-4 top-3 flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => engine?.toggleMute()}
+              aria-label={snap.muted ? 'تشغيل الصوت' : 'كتم الصوت'}
+              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-[#f4f1e8]/12 bg-[#141712]/92 text-[#e4ded0] transition-colors hover:border-[#e2a735]/50 hover:bg-[#20241c]"
+            >
+              {snap.muted ? <VolumeX className="h-4 w-4 text-[#a8a292]" /> : <Volume2 className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => engine?.togglePause()}
+              aria-label="إيقاف مؤقت"
+              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-[#f4f1e8]/12 bg-[#141712]/92 text-[#e4ded0] transition-colors hover:border-[#e2a735]/50 hover:bg-[#20241c]"
+            >
+              <Pause className="h-4 w-4" />
+            </button>
+          </div>
+
+          {/* Subtle Plot Hover Readout (Top-Center below header, non-intrusive) */}
+          {snap.hoveredCell && snap.hoveredCell.status !== 'locked' && (
+            <div className="pointer-events-none fixed left-1/2 top-16 -translate-x-1/2 rounded border border-[#f4f1e8]/12 bg-[#141712]/90 px-3 py-1 text-[11px] text-[#e7e2d5]">
+              {snap.hoveredCell.cropId ? (
+                <span className="font-mono-num">
+                  {snap.hoveredCell.isGolden ? '★ ذهبي ' : ''}
+                  {CROPS[snap.hoveredCell.cropId].name} ·{' '}
+                  {snap.hoveredCell.status === 'ready'
+                    ? 'جاهز للحصاد'
+                    : `${Math.round(snap.hoveredCell.progress * 100)}% نمو`}
+                  {snap.hoveredCell.watered ? ' · مروي' : ''}
+                </span>
+              ) : (
+                <span>
+                  {snap.hoveredCell.status === 'empty'
+                    ? 'أرض غير محروثة · انقر للحرث'
+                    : `مربع جاهز · انقر لزراعة ${CROPS[snap.selectedSeed].name}`}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Ephemeral Toast Stack */}
+          {snap.toasts.length > 0 && (
+            <div className="pointer-events-none fixed left-1/2 top-[96px] flex -translate-x-1/2 flex-col items-center gap-1.5">
+              {snap.toasts.map((t) => (
+                <div
+                  key={t.id}
+                  className={`rounded border px-3 py-1.5 text-xs font-medium shadow-md ${
+                    t.kind === 'golden'
+                      ? 'border-[#e2a735]/70 bg-[#2a2314]/96 text-[#ffdc7c]'
+                      : t.kind === 'stage'
+                        ? 'border-[#e2a735] bg-[#242117]/96 text-[#f7e7ba]'
+                        : t.kind === 'warn'
+                          ? 'border-[#d26c49]/60 bg-[#271b16]/96 text-[#f0a58b]'
+                          : 'border-[#f4f1e8]/15 bg-[#161a14]/95 text-[#ece7d9]'
+                  }`}
+                >
+                  {t.text}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Left Orders Side Panel (RTL) */}
+          <OrdersPanel
+            snap={snap}
+            open={ordersOpen}
+            onToggle={() => setOrdersOpen((v) => !v)}
+            onFulfill={(id) => engine?.fulfillOrder(id)}
+          />
+
+          {/* Bottom Unified Control Dock */}
+          <BottomDock
+            snap={snap}
+            open={dockOpen}
+            tab={dockTab}
+            onToggleOpen={() => setDockOpen((v) => !v)}
+            onTabChange={setDockTab}
+            onSelectTool={(t) => engine?.setTool(t)}
+            onSelectSeed={(c) => engine?.setSelectedSeed(c)}
+            onHarvestAll={() => engine?.harvestAllReady()}
+            onWaterAll={() => engine?.waterAllPlanted()}
+            onCollectLivestock={(id) => engine?.collectLivestock(id)}
+            onCollectAllLivestock={() => engine?.collectAllLivestock()}
+            onStartCraft={(r) => engine?.startCraft(r)}
+            onCollectCraft={(s) => engine?.collectCraftSlot(s)}
+            onSellItem={(id, qty, golden) => engine?.sellItem(id, qty, golden)}
+            onCameraPreset={(p) => engine?.setCameraPreset(p)}
+            onTimePreset={(p) => engine?.setTimePreset(p)}
+            onSpeed={(m) => engine?.setSpeedMultiplier(m)}
+          />
+        </div>
+      )}
+
+      {/* Pause Modal */}
+      {snap?.phase === 'paused' && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0d100c]/72 p-4">
+          <div className="w-full max-w-sm rounded-lg border border-[#f4f1e8]/15 bg-[#161a14] p-6 shadow-2xl">
+            <h2 className="font-display text-2xl font-bold text-[#f4f1e8]">إيقاف مؤقت</h2>
+            <p className="mt-1 text-xs text-[#a9a495]">
+              المرحلة {snap.stage} من {snap.totalStages} · {snap.stageDef.name} · اليوم {snap.day}
+            </p>
+
+            <div className="mt-5 grid grid-cols-2 gap-2.5 border-y border-[#f4f1e8]/10 py-4 text-xs">
+              <div>
+                <div className="text-[#989385]">إجمالي الحصاد</div>
+                <div className="font-mono-num text-base font-semibold text-[#f4f1e8]">
+                  {snap.totalHarvests}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#989385]">النسخ الذهبية</div>
+                <div className="font-mono-num text-base font-semibold text-[#f2c855]">
+                  {snap.goldenHarvests}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#989385]">الطلبات المسلمة</div>
+                <div className="font-mono-num text-base font-semibold text-[#f4f1e8]">
+                  {snap.totalOrdersFulfilled}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#989385]">المنتجات المصنعة</div>
+                <div className="font-mono-num text-base font-semibold text-[#87c36c]">
+                  {snap.totalCrafted}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => engine?.togglePause()}
+                className="flex cursor-pointer items-center justify-center gap-2 rounded-md bg-[#e2a735] px-4 py-2.5 text-sm font-bold text-[#171812] transition-colors hover:bg-[#eab64d]"
+              >
+                <Play className="h-4 w-4" />
+                <span>استئناف اللعب</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => engine?.resetFarm()}
+                className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-[#f4f1e8]/15 bg-[#1e231b] px-4 py-2.5 text-sm font-medium text-[#e4ded0] transition-colors hover:bg-[#282e24]"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>إعادة بدء المزرعة</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Stage 8 Victory Modal */}
+      {snap?.phase === 'victory' && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0d100c]/75 p-4">
+          <div className="w-full max-w-md rounded-lg border border-[#e2a735]/50 bg-[#171b14] p-7 text-center shadow-2xl">
+            <div className="text-xs font-medium tracking-wide text-[#e2a735]">
+              تم الوصول إلى المرحلة {snap.totalStages}
+            </div>
+            <h2 className="font-display mt-2 text-3xl font-bold text-[#f4f1e8]">
+              واحة العز الكبرى
+            </h2>
+            <p className="mt-2 text-sm text-[#c4beae]">
+              فتحتَ جميع الـ 64 مربعاً زراعياً، و6 خانات للورشة، وكافة الحظائر التراثية من أبقار وأغنام وماعز وأرانب ودواجن وبرج الحمام وبركة الأسماك وإبل الواحة.
+            </p>
+            <div className="mt-5 grid grid-cols-3 gap-2 border-y border-[#f4f1e8]/10 py-4 text-xs">
+              <div>
+                <div className="text-[#999384]">الأرباح</div>
+                <div className="font-mono-num text-sm font-semibold text-[#f2c855]">
+                  {snap.totalEarned.toLocaleString()}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#999384]">الحصاد</div>
+                <div className="font-mono-num text-sm font-semibold text-[#f4f1e8]">
+                  {snap.totalHarvests}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#999384]">الطلبات</div>
+                <div className="font-mono-num text-sm font-semibold text-[#87c36c]">
+                  {snap.totalOrdersFulfilled}
+                </div>
+              </div>
+            </div>
+            <div className="mt-6 flex items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => engine?.dismissVictory()}
+                className="cursor-pointer rounded-md bg-[#e2a735] px-5 py-2.5 text-sm font-bold text-[#171812] hover:bg-[#eab64d]"
+              >
+                متابعة الزراعة
+              </button>
+              <button
+                type="button"
+                onClick={() => engine?.resetFarm()}
+                className="cursor-pointer rounded-md border border-[#f4f1e8]/15 bg-[#1e231b] px-5 py-2.5 text-sm font-medium text-[#e4ded0] hover:bg-[#282e24]"
+              >
+                مزرعة جديدة
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
