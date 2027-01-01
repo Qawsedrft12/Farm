@@ -1,3 +1,5 @@
+import { PWAInstallButton } from './PWAInstallButton';
+
 interface TitleScreenProps {
   hasSave: boolean;
   onStart: () => void;
@@ -85,6 +87,7 @@ export function TitleScreen({ hasSave, onStart, onReset }: TitleScreenProps) {
               مزرعة جديدة
             </button>
           )}
+          <PWAInstallButton />
         </div>
       </div>
 

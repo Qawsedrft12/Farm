@@ -12,7 +12,9 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { BottomDock, DockTab } from './components/BottomDock';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { OrdersPanel } from './components/OrdersPanel';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { TitleScreen } from './components/TitleScreen';
 import { CROPS } from './game/data';
 import { HarvestRealmsEngine } from './game/engine';
@@ -318,6 +320,7 @@ export default function App() {
                 <Play className="h-4 w-4" />
                 <span>استئناف اللعب</span>
               </button>
+              <PWAInstallButton compact />
               <button
                 type="button"
                 onClick={() => engine?.resetFarm()}
@@ -383,6 +386,7 @@ export default function App() {
           </div>
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }
