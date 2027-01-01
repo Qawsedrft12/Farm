@@ -150,6 +150,7 @@ export class HarvestRealmsEngine {
   private readonly container: HTMLElement;
   private readonly callbacks: EngineCallbacks;
   private readonly isSoftwareGl: boolean;
+  private readonly isTouchDevice: boolean;
 
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
@@ -191,6 +192,8 @@ export class HarvestRealmsEngine {
   private readonly cellHitMeshes: THREE.Mesh[] = [];
   private readonly heldKeys = new Set<string>();
   private pointerDownPos = { x: 0, y: 0 };
+  private readonly activePointers = new Set<number>();
+  private multiTouchGesture = false;
   private lastRaycastMs = 0;
 
   // Camera transition damping
@@ -245,6 +248,9 @@ export class HarvestRealmsEngine {
     this.container = container;
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareGl();
+    this.isTouchDevice =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
 
     // Scene
     this.scene = new THREE.Scene();
@@ -257,18 +263,20 @@ export class HarvestRealmsEngine {
     this.camera = new THREE.PerspectiveCamera(42, w / h, 0.5, 260);
     this.camera.position.set(22, 16, 24);
 
-    // Renderer with ACES filmic tone mapping & software-WebGL guard
+    // Renderer with ACES filmic tone mapping & software-WebGL / tablet guards
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.isTouchDevice,
       powerPreference: 'high-performance',
     });
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    const maxPixelRatio = this.isSoftwareGl ? 1 : this.isTouchDevice ? 1.5 : 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
     // Mandatory procedural IBL environment map via RoomEnvironment
@@ -276,10 +284,17 @@ export class HarvestRealmsEngine {
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    // OrbitControls
+    // OrbitControls tuned for kids' tablet touch gestures
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.06;
+    this.controls.dampingFactor = 0.07;
+    this.controls.rotateSpeed = this.isTouchDevice ? 0.72 : 1.0;
+    this.controls.zoomSpeed = this.isTouchDevice ? 0.85 : 1.0;
+    this.controls.panSpeed = this.isTouchDevice ? 0.75 : 1.0;
+    this.controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
     this.controls.target.set(0, 0.5, 0);
     this.controls.minDistance = 8;
     this.controls.maxDistance = 64;
@@ -347,7 +362,8 @@ export class HarvestRealmsEngine {
     this.sunLight = new THREE.DirectionalLight(0xfff0d0, 2.5);
     this.sunLight.position.set(28, 32, 18);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    const shadowSize = this.isTouchDevice ? 1024 : 2048;
+    this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.sunLight.shadow.camera.near = 2;
     this.sunLight.shadow.camera.far = 115;
     const sd = 34;
@@ -510,7 +526,7 @@ export class HarvestRealmsEngine {
       );
     };
 
-    const grassCount = 1600;
+    const grassCount = this.isTouchDevice ? 900 : 1600;
     const grassMesh = new THREE.InstancedMesh(bladeGeo, bladeMat, grassCount);
     grassMesh.receiveShadow = true;
 
@@ -2305,6 +2321,10 @@ export class HarvestRealmsEngine {
     this.renderer.setSize(w, h);
   };
 
+  private onOrientationChange = (): void => {
+    window.setTimeout(this.onResize, 120);
+  };
+
   private updatePointerNdc(e: PointerEvent): void {
     const rect = this.renderer.domElement.getBoundingClientRect();
     this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -2312,6 +2332,7 @@ export class HarvestRealmsEngine {
   }
 
   private onPointerMove = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') return;
     this.updatePointerNdc(e);
     if (this.phase !== 'playing') {
       this.hoverIndicator.visible = false;
@@ -2348,14 +2369,36 @@ export class HarvestRealmsEngine {
   };
 
   private onPointerDown = (e: PointerEvent): void => {
-    this.pointerDownPos = { x: e.clientX, y: e.clientY };
+    this.activePointers.add(e.pointerId);
+    if (this.activePointers.size > 1) {
+      this.multiTouchGesture = true;
+    }
+    if (this.activePointers.size === 1) {
+      this.multiTouchGesture = false;
+      this.pointerDownPos = { x: e.clientX, y: e.clientY };
+    }
+  };
+
+  private onPointerCancel = (e: PointerEvent): void => {
+    this.activePointers.delete(e.pointerId);
+    if (this.activePointers.size === 0) {
+      this.multiTouchGesture = false;
+    }
   };
 
   private onPointerUp = (e: PointerEvent): void => {
-    if (this.phase !== 'playing' || e.button !== 0) return;
+    this.activePointers.delete(e.pointerId);
+    const wasMultiTouch = this.multiTouchGesture;
+    if (this.activePointers.size === 0) {
+      this.multiTouchGesture = false;
+    }
+    if (wasMultiTouch || this.phase !== 'playing') return;
+    if (e.pointerType !== 'touch' && e.button !== 0) return;
+
     const dx = e.clientX - this.pointerDownPos.x;
     const dy = e.clientY - this.pointerDownPos.y;
-    if (Math.hypot(dx, dy) > 6) return; // Ignore orbit drags
+    const tapThreshold = e.pointerType === 'touch' ? 14 : 8;
+    if (Math.hypot(dx, dy) > tapThreshold) return; // Ignore orbit drags
 
     this.updatePointerNdc(e);
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
@@ -2403,6 +2446,8 @@ export class HarvestRealmsEngine {
 
   private onBlur = (): void => {
     this.heldKeys.clear();
+    this.activePointers.clear();
+    this.multiTouchGesture = false;
   };
 
   private onContextLost = (e: Event): void => {
@@ -2412,12 +2457,14 @@ export class HarvestRealmsEngine {
   private bindEvents(): void {
     const dom = this.renderer.domElement;
     window.addEventListener('resize', this.onResize);
+    window.addEventListener('orientationchange', this.onOrientationChange);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
     dom.addEventListener('pointermove', this.onPointerMove);
     dom.addEventListener('pointerdown', this.onPointerDown);
     dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('pointercancel', this.onPointerCancel);
     dom.addEventListener('webglcontextlost', this.onContextLost);
   }
 
@@ -2565,12 +2612,14 @@ export class HarvestRealmsEngine {
 
     const dom = this.renderer.domElement;
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('orientationchange', this.onOrientationChange);
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
     dom.removeEventListener('pointermove', this.onPointerMove);
     dom.removeEventListener('pointerdown', this.onPointerDown);
     dom.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('pointercancel', this.onPointerCancel);
     dom.removeEventListener('webglcontextlost', this.onContextLost);
 
     this.controls.dispose();

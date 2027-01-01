@@ -88,9 +88,9 @@ export function TitleScreen({ hasSave, onStart, onReset }: TitleScreenProps) {
         </div>
       </div>
 
-      {/* Flat single-line control hint */}
+      {/* Flat single-line touch-first control hint */}
       <div className="text-xs text-[#cbc5b4]">
-        انقر على المربع أو الحظيرة للجمع والزراعة · اسحب لتدوير الكاميرا · عجلة الفأرة للتقريب · WASD للتحرك · Esc إيقاف مؤقت
+        المس المربع أو الحظيرة للزراعة والجمع · اسحب بإصبع واحد للتدوير · بإصبعين للتقريب والتحريك
       </div>
     </div>
   );

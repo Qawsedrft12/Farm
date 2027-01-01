@@ -41,8 +41,8 @@ export function OrdersPanel({ snap, open, onToggle, onFulfill }: OrdersPanelProp
   return (
     <aside
       dir="rtl"
-      className="pointer-events-auto fixed left-4 top-[68px] z-10 flex w-[262px] flex-col rounded-lg border border-[#f4f1e8]/12 bg-[#141712]/94 shadow-lg"
-      style={{ maxHeight: 'calc(100vh - 224px)' }}
+      className="pointer-events-auto fixed left-3 top-[68px] z-10 flex w-[240px] flex-col rounded-lg border border-[#f4f1e8]/12 bg-[#141712]/94 shadow-lg sm:left-4 sm:w-[262px]"
+      style={{ maxHeight: 'calc(100vh - 236px)' }}
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-[#f4f1e8]/10 px-3.5 py-2.5">
@@ -139,7 +139,7 @@ export function OrdersPanel({ snap, open, onToggle, onFulfill }: OrdersPanelProp
                     type="button"
                     disabled={!canFulfill}
                     onClick={() => onFulfill(ord.id)}
-                    className={`cursor-pointer rounded px-3 py-1.5 text-xs font-bold transition-colors ${
+                    className={`cursor-pointer rounded px-3.5 py-2 text-xs font-bold transition-colors ${
                       canFulfill
                         ? 'bg-[#e2a735] text-[#171812] hover:bg-[#eab64d]'
                         : 'cursor-not-allowed bg-[#f4f1e8]/8 text-[#817d70]'

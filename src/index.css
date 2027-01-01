@@ -23,10 +23,14 @@ body,
   margin: 0;
   padding: 0;
   overflow: hidden;
+  overscroll-behavior: none;
   background: #141712;
   color: var(--text-primary);
   font-family: var(--font-sans);
   user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -43,6 +47,11 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
+.hr-scroll {
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+}
+
 .hr-scroll::-webkit-scrollbar {
   width: 5px;
   height: 5px;
@@ -56,6 +65,10 @@ body,
 }
 .hr-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(244, 241, 232, 0.34);
+}
+
+button {
+  touch-action: manipulation;
 }
 
 button:focus-visible {
