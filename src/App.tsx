@@ -7,9 +7,11 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Sparkles,
   Sun,
   Volume2,
   VolumeX,
+  Zap,
 } from 'lucide-react';
 import { BottomDock, DockTab } from './components/BottomDock';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -93,6 +95,8 @@ export default function App() {
       {snap?.phase === 'title' && (
         <TitleScreen
           hasSave={hasSave}
+          graphicsQuality={snap.graphicsQuality}
+          onToggleQuality={() => engine?.toggleGraphicsQuality()}
           onStart={() => engine?.startGame()}
           onReset={() => engine?.resetFarm()}
         />
@@ -321,6 +325,23 @@ export default function App() {
                 <span>استئناف اللعب</span>
               </button>
               <PWAInstallButton compact />
+              <button
+                type="button"
+                onClick={() => engine?.toggleGraphicsQuality()}
+                className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-[#f4f1e8]/15 bg-[#1e231b] px-4 py-2.5 text-sm font-medium text-[#e4ded0] transition-colors hover:border-[#e2a735]/45 hover:bg-[#282e24]"
+              >
+                {snap.graphicsQuality === 'fast' ? (
+                  <>
+                    <Zap className="h-4 w-4 text-[#e2a735]" />
+                    <span>الأداء: سريع (للتابلت) — اضغط للجودة العالية</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-4 w-4 text-[#87c36c]" />
+                    <span>الأداء: جودة عالية — اضغط للوضع السريع</span>
+                  </>
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => engine?.resetFarm()}

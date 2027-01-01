@@ -35,6 +35,7 @@ import {
   CropId,
   FarmCellState,
   GamePhase,
+  GraphicsQuality,
   HudSnapshot,
   ItemId,
   LivestockId,
@@ -48,6 +49,7 @@ import {
 } from './types';
 
 const SAVE_KEY = 'harvest_realms_save_v2';
+const QUALITY_KEY = 'harvest_realms_quality_v1';
 
 // Module-scope reusable math helpers (Zero GC in render loop)
 const _vec3 = new THREE.Vector3();
@@ -182,9 +184,14 @@ export class HarvestRealmsEngine {
   private livestockIndicators: Partial<Record<LivestockId, THREE.Mesh>> = {};
   private animatedEntities: AnimatedEntity[] = [];
   private pondWaterMesh?: THREE.Mesh;
+  private grassMesh?: THREE.InstancedMesh;
+  private baseGrassCount = 0;
+  private flowerMesh?: THREE.InstancedMesh;
+  private baseFlowerCount = 0;
   private grassUniformTime = { value: 0 };
   private fireflies!: THREE.Points;
   private hoverIndicator!: THREE.Mesh;
+  private graphicsQuality: GraphicsQuality = 'high';
 
   // Raycasting & Input
   private readonly raycaster = new THREE.Raycaster();
@@ -251,6 +258,7 @@ export class HarvestRealmsEngine {
     this.isTouchDevice =
       typeof window !== 'undefined' &&
       (window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
+    this.graphicsQuality = this.loadInitialQuality();
 
     // Scene
     this.scene = new THREE.Scene();
@@ -266,16 +274,19 @@ export class HarvestRealmsEngine {
     // Renderer with ACES filmic tone mapping & software-WebGL / tablet guards
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl && !this.isTouchDevice,
-      powerPreference: 'high-performance',
+      powerPreference: this.isTouchDevice ? 'default' : 'high-performance',
     });
     this.renderer.setSize(w, h);
-    const maxPixelRatio = this.isSoftwareGl ? 1 : this.isTouchDevice ? 1.5 : 2;
+    const maxPixelRatio = this.getMaxPixelRatio();
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    const shadowsEnabled = !this.isSoftwareGl && this.graphicsQuality === 'high';
+    this.renderer.shadowMap.enabled = shadowsEnabled;
+    this.renderer.shadowMap.type = this.isTouchDevice
+      ? THREE.PCFShadowMap
+      : THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.touchAction = 'none';
     container.appendChild(this.renderer.domElement);
 
@@ -306,7 +317,10 @@ export class HarvestRealmsEngine {
     });
 
     // Procedural Textures, Materials, and Asset Factories
-    this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
+    this.textures = createProceduralTextures(
+      this.renderer.capabilities.getMaxAnisotropy(),
+      this.isTouchDevice || this.isSoftwareGl || this.graphicsQuality === 'fast',
+    );
     this.mats = createMaterialPalette(this.textures, this.isSoftwareGl);
     this.factory = new AssetFactory(this.mats, this.textures);
     this.heritage = new HeritageAssetFactory(this.mats, this.textures);
@@ -361,7 +375,7 @@ export class HarvestRealmsEngine {
 
     this.sunLight = new THREE.DirectionalLight(0xfff0d0, 2.5);
     this.sunLight.position.set(28, 32, 18);
-    this.sunLight.castShadow = !this.isSoftwareGl;
+    this.sunLight.castShadow = !this.isSoftwareGl && this.graphicsQuality === 'high';
     const shadowSize = this.isTouchDevice ? 1024 : 2048;
     this.sunLight.shadow.mapSize.set(shadowSize, shadowSize);
     this.sunLight.shadow.camera.near = 2;
@@ -392,6 +406,7 @@ export class HarvestRealmsEngine {
     this.initState();
     this.buildFarmGridVisuals();
     this.syncAllCellVisuals();
+    this.applyGraphicsQuality(false);
     this.updateLighting(0);
 
     // Pre-compile shaders on hardware GPUs to prevent first-frame stutter
@@ -563,10 +578,12 @@ export class HarvestRealmsEngine {
       grassMesh.setColorAt(placed, _color);
       placed++;
     }
+    this.baseGrassCount = placed;
     grassMesh.count = placed;
     grassMesh.instanceMatrix.needsUpdate = true;
     if (grassMesh.instanceColor) grassMesh.instanceColor.needsUpdate = true;
     grassMesh.computeBoundingSphere();
+    this.grassMesh = grassMesh;
     this.scene.add(grassMesh);
 
     // Meadow Wildflowers (instanced with per-instance botanical color variation)
@@ -601,10 +618,12 @@ export class HarvestRealmsEngine {
       flowerMesh.setColorAt(fPlaced, _color.setHex(flowerPalette[fPlaced % flowerPalette.length]));
       fPlaced++;
     }
+    this.baseFlowerCount = fPlaced;
     flowerMesh.count = fPlaced;
     flowerMesh.instanceMatrix.needsUpdate = true;
     if (flowerMesh.instanceColor) flowerMesh.instanceColor.needsUpdate = true;
     flowerMesh.computeBoundingSphere();
+    this.flowerMesh = flowerMesh;
     this.scene.add(flowerMesh);
   }
 
@@ -1281,6 +1300,9 @@ export class HarvestRealmsEngine {
     const vis = this.cellVisuals[i];
     if (!vis) return;
 
+    const prevMap = vis.soilMat.map;
+    const prevNormal = vis.soilMat.normalMap;
+
     if (cell.status === 'locked') {
       vis.soilMat.map = this.textures.grassMap;
       vis.soilMat.normalMap = this.textures.grassNormal;
@@ -1303,7 +1325,9 @@ export class HarvestRealmsEngine {
       vis.soilMesh.scale.y = 1.0;
       vis.frameMesh.visible = true;
     }
-    vis.soilMat.needsUpdate = true;
+    if (vis.soilMat.map !== prevMap || vis.soilMat.normalMap !== prevNormal) {
+      vis.soilMat.needsUpdate = true;
+    }
 
     // Update 3D crop model ONLY when growth form or crop changes
     const targetKey = cell.cropId ? `${cell.cropId}:${cell.visualForm}` : '';
@@ -1477,6 +1501,75 @@ export class HarvestRealmsEngine {
     if (preset === 'night') this.timeOfDay = 0.04;
     this.updateLighting(0);
     this.emitSnapshot();
+  }
+
+  private loadInitialQuality(): GraphicsQuality {
+    try {
+      const saved = localStorage.getItem(QUALITY_KEY);
+      if (saved === 'fast' || saved === 'high') return saved;
+    } catch {
+      // Ignore storage access errors
+    }
+    return this.isTouchDevice || this.isSoftwareGl ? 'fast' : 'high';
+  }
+
+  private getMaxPixelRatio(): number {
+    if (this.isSoftwareGl || this.graphicsQuality === 'fast') return 1;
+    return this.isTouchDevice ? 1.35 : 2;
+  }
+
+  private applyGraphicsQuality(resize = true): void {
+    const isFast = this.graphicsQuality === 'fast';
+    const maxPixelRatio = this.getMaxPixelRatio();
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
+    if (resize) {
+      const w = Math.max(this.container.clientWidth, 1);
+      const h = Math.max(this.container.clientHeight, 1);
+      this.renderer.setSize(w, h);
+    }
+
+    const shadowsOn = !this.isSoftwareGl && !isFast;
+    this.renderer.shadowMap.enabled = shadowsOn;
+    this.sunLight.castShadow = shadowsOn;
+    this.renderer.shadowMap.needsUpdate = true;
+
+    if (this.grassMesh) {
+      this.grassMesh.count = isFast
+        ? Math.min(240, this.baseGrassCount)
+        : this.baseGrassCount;
+      this.grassMesh.receiveShadow = shadowsOn;
+    }
+    if (this.flowerMesh) {
+      this.flowerMesh.count = isFast
+        ? Math.min(48, this.baseFlowerCount)
+        : this.baseFlowerCount;
+    }
+    if (this.fireflies) {
+      this.fireflies.visible = !isFast;
+    }
+    this.updateLighting(0);
+  }
+
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    if (this.graphicsQuality === quality) return;
+    this.graphicsQuality = quality;
+    try {
+      localStorage.setItem(QUALITY_KEY, quality);
+    } catch {
+      // Ignore storage access errors
+    }
+    this.applyGraphicsQuality(true);
+    this.pushToast(
+      quality === 'fast'
+        ? 'تم تفعيل الوضع السريع للتابلت والأجهزة الخفيفة'
+        : 'تم تفعيل وضع الجودة العالية',
+      'info',
+    );
+    this.emitSnapshot();
+  }
+
+  public toggleGraphicsQuality(): void {
+    this.setGraphicsQuality(this.graphicsQuality === 'fast' ? 'high' : 'fast');
   }
 
   public setSpeedMultiplier(mult: 1 | 2 | 4): void {
@@ -1976,7 +2069,9 @@ export class HarvestRealmsEngine {
 
   private stepSimulation(dt: number): void {
     this.elapsedSec += dt;
-    this.grassUniformTime.value = this.elapsedSec;
+    if (this.graphicsQuality === 'high') {
+      this.grassUniformTime.value = this.elapsedSec;
+    }
 
     // Windmill & workshop continuous mechanical animation
     if (this.windmillRotor) {
@@ -2038,8 +2133,8 @@ export class HarvestRealmsEngine {
       }
     }
 
-    // Gentle pond water shimmer
-    if (this.pondWaterMesh) {
+    // Gentle pond water shimmer (high quality mode)
+    if (this.pondWaterMesh && this.graphicsQuality === 'high') {
       const wm = this.pondWaterMesh.material as THREE.MeshPhysicalMaterial;
       wm.roughness = 0.08 + Math.sin(this.elapsedSec * 1.6) * 0.02;
     }
@@ -2279,10 +2374,15 @@ export class HarvestRealmsEngine {
     }
 
     // Warm brass lanterns & glowing windows turn on naturally at dusk/night!
+    // Skip dynamic PointLights during daylight or in fast tablet mode to save GPU shaders.
     const lampGlow = 0.05 + nightFactor * 2.8 + goldenFactor * 1.1;
     this.mats.windowGlow.emissiveIntensity = 0.06 + nightFactor * 1.85 + goldenFactor * 0.7;
+    const enableWarmLights = this.graphicsQuality === 'high' && lampGlow > 0.14;
     for (const light of this.warmLights) {
-      light.intensity = lampGlow;
+      light.visible = enableWarmLights;
+      if (enableWarmLights) {
+        light.intensity = lampGlow;
+      }
     }
   }
 
@@ -2518,6 +2618,7 @@ export class HarvestRealmsEngine {
       day: this.day,
       timeOfDay: this.timeOfDay,
       timePreset: this.timePreset,
+      graphicsQuality: this.graphicsQuality,
       speedMultiplier: this.speedMultiplier,
       stage: this.stage,
       totalStages: STAGES.length,

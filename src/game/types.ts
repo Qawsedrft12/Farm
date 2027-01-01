@@ -76,6 +76,8 @@ export type VisualGrowthStage = 'sprout' | 'mature' | 'fruiting' | 'golden';
 
 export type TimePreset = 'auto' | 'morning' | 'golden' | 'night';
 
+export type GraphicsQuality = 'fast' | 'high';
+
 export type CameraPreset =
   | 'overview'
   | 'fields'
@@ -214,6 +216,7 @@ export interface HudSnapshot {
   day: number;
   timeOfDay: number;
   timePreset: TimePreset;
+  graphicsQuality: GraphicsQuality;
   speedMultiplier: 1 | 2 | 4;
   stage: number;
   totalStages: number;

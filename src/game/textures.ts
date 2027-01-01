@@ -100,8 +100,8 @@ function configureTexture(
   return tex;
 }
 
-export function createProceduralTextures(maxAnisotropy: number): TextureBundle {
-  const aniso = Math.min(Math.max(1, maxAnisotropy), 8);
+export function createProceduralTextures(maxAnisotropy: number, lowPower = false): TextureBundle {
+  const aniso = lowPower ? 1 : Math.min(Math.max(1, maxAnisotropy), 8);
   const allTextures: THREE.CanvasTexture[] = [];
   const track = (t: THREE.CanvasTexture): THREE.CanvasTexture => {
     allTextures.push(t);

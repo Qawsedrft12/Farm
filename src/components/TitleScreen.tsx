@@ -1,12 +1,22 @@
+import { Sparkles, Zap } from 'lucide-react';
+import { GraphicsQuality } from '../game/types';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface TitleScreenProps {
   hasSave: boolean;
+  graphicsQuality: GraphicsQuality;
+  onToggleQuality: () => void;
   onStart: () => void;
   onReset: () => void;
 }
 
-export function TitleScreen({ hasSave, onStart, onReset }: TitleScreenProps) {
+export function TitleScreen({
+  hasSave,
+  graphicsQuality,
+  onToggleQuality,
+  onStart,
+  onReset,
+}: TitleScreenProps) {
   return (
     <div
       dir="rtl"
@@ -88,6 +98,23 @@ export function TitleScreen({ hasSave, onStart, onReset }: TitleScreenProps) {
             </button>
           )}
           <PWAInstallButton />
+          <button
+            type="button"
+            onClick={onToggleQuality}
+            className="flex cursor-pointer items-center gap-1.5 rounded-md border border-[#f4f1e8]/20 bg-[#181b15]/85 px-4 py-3 text-xs font-medium text-[#e6e0d2] transition-colors hover:border-[#e2a735]/50 hover:bg-[#23281f]"
+          >
+            {graphicsQuality === 'fast' ? (
+              <>
+                <Zap className="h-3.5 w-3.5 text-[#e2a735]" />
+                <span>الأداء: سريع (للتابلت)</span>
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-3.5 w-3.5 text-[#87c36c]" />
+                <span>الأداء: جودة عالية</span>
+              </>
+            )}
+          </button>
         </div>
       </div>
 
