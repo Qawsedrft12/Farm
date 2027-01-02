@@ -122,20 +122,28 @@ export function OrdersPanel({ snap, open, onToggle, onFulfill }: OrdersPanelProp
                 {/* Rewards & Action */}
                 <div className="flex items-center justify-between gap-2 pt-0.5">
                   <div className="flex flex-col">
-                    <div className="flex items-center gap-2 font-mono-num text-xs font-semibold">
-                      <span className="flex items-center gap-1 text-[#e8b449]">
-                        <Coins className="h-3 w-3" />
-                        +{ord.rewardCoins}
-                      </span>
-                      <span className="text-[10px] font-medium text-[#87c36c]">
-                        +{ord.rewardXp} خبرة
-                      </span>
-                    </div>
-                    {ord.bonusSeed && (
-                      <div className="flex items-center gap-1 text-[10px] text-[#9fc88b]">
-                        <Sparkles className="h-2.5 w-2.5" />
-                        <span>
-                          +{ord.bonusSeed.qty} بذور {CROPS[ord.bonusSeed.cropId].name}
+                    {ord.bonusSeed && ord.rewardCoins === 0 ? (
+                      <>
+                        <div className="flex items-center gap-1 text-[11px] font-bold text-[#9ed686]">
+                          <Sparkles className="h-3 w-3 shrink-0" />
+                          <span>
+                            +{ord.bonusSeed.qty} بذرة {CROPS[ord.bonusSeed.cropId].name}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 font-mono-num text-[10px] text-[#a7a190]">
+                          <span>محدود يومياً</span>
+                          <span>·</span>
+                          <span className="text-[#87c36c]">+{ord.rewardXp} خبرة</span>
+                        </div>
+                      </>
+                    ) : (
+                      <div className="flex items-center gap-2 font-mono-num text-xs font-semibold">
+                        <span className="flex items-center gap-1 text-[#e8b449]">
+                          <Coins className="h-3 w-3" />
+                          +{ord.rewardCoins}
+                        </span>
+                        <span className="text-[10px] font-medium text-[#87c36c]">
+                          +{ord.rewardXp} خبرة
                         </span>
                       </div>
                     )}

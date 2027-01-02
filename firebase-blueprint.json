@@ -1,0 +1,308 @@
+{
+  "entities": {
+    "Farm": {
+      "title": "Farm",
+      "description": "Private cloud save and progression snapshot for a player farm.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the farm owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player chosen nickname (no PII required).",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "stage": {
+          "type": "number",
+          "description": "Current stage number from 1 to 16."
+        },
+        "coins": {
+          "type": "number",
+          "description": "Current coin balance."
+        },
+        "gems": {
+          "type": "number",
+          "description": "Current rare oasis gems balance."
+        },
+        "xp": {
+          "type": "number",
+          "description": "Current spendable XP balance."
+        },
+        "totalEarned": {
+          "type": "number",
+          "description": "Lifetime coins earned."
+        },
+        "totalHarvests": {
+          "type": "number",
+          "description": "Lifetime crop harvests."
+        },
+        "totalOrdersFulfilled": {
+          "type": "number",
+          "description": "Lifetime orders fulfilled."
+        },
+        "barnCapacity": {
+          "type": "number",
+          "description": "Current barn storage capacity."
+        },
+        "saveData": {
+          "type": "object",
+          "description": "Structured native map representing the full farm state (cells, inventory, livestock, workshop, quests, upgrades)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest cloud sync."
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "stage",
+        "coins",
+        "gems",
+        "xp",
+        "totalEarned",
+        "totalHarvests",
+        "totalOrdersFulfilled",
+        "barnCapacity",
+        "saveData",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public non-PII ranking entry visible to signed-in players.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "stage": {
+          "type": "number"
+        },
+        "totalEarned": {
+          "type": "number"
+        },
+        "totalOrdersFulfilled": {
+          "type": "number"
+        },
+        "totalHarvests": {
+          "type": "number"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "hideName": {
+          "type": "boolean"
+        },
+        "ownedDecorations": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "unlockedAnimalsCount": {
+          "type": "number"
+        },
+        "barnCapacity": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "stage",
+        "totalEarned",
+        "totalOrdersFulfilled",
+        "totalHarvests",
+        "isPublic",
+        "updatedAt"
+      ]
+    },
+    "RedeemCode": {
+      "title": "RedeemCode",
+      "description": "Admin-generated single-use or limited-use gift/top-up code.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "rewardCoins": {
+          "type": "number"
+        },
+        "rewardGems": {
+          "type": "number"
+        },
+        "rewardXp": {
+          "type": "number"
+        },
+        "rewardSeeds": {
+          "type": "number"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "maxUses": {
+          "type": "number"
+        },
+        "usesCount": {
+          "type": "number"
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "rewardCoins",
+        "rewardGems",
+        "rewardXp",
+        "rewardSeeds",
+        "note",
+        "maxUses",
+        "usesCount",
+        "active",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Redemption": {
+      "title": "Redemption",
+      "description": "Record proving a specific user atomically redeemed a specific code.",
+      "type": "object",
+      "properties": {
+        "codeId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "redeemedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["codeId", "userId", "displayName", "redeemedAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Server-managed marker document granting admin privileges.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"]
+        }
+      },
+      "required": ["role"]
+    },
+    "Gift": {
+      "title": "Gift",
+      "description": "Small friendly gift sent between signed-in players (wheat, egg, or coins).",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "maxLength": 128 },
+        "fromName": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "toUid": { "type": "string", "maxLength": 128 },
+        "itemKind": { "type": "string", "enum": ["wheat", "egg", "coins"] },
+        "qty": { "type": "number" },
+        "claimed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "fromName", "toUid", "itemKind", "qty", "claimed", "createdAt", "updatedAt"]
+    },
+    "WeeklyChallenge": {
+      "title": "WeeklyChallenge",
+      "description": "Shared cooperative weekly farm goal for close friends and family.",
+      "type": "object",
+      "properties": {
+        "weekId": { "type": "string", "pattern": "^[0-9]{4}-W[0-9]{2}$" },
+        "harvestTotal": { "type": "number" },
+        "ordersTotal": { "type": "number" },
+        "targetHarvests": { "type": "number" },
+        "targetOrders": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["weekId", "harvestTotal", "ordersTotal", "targetHarvests", "targetOrders", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/farms/{userId}": {
+      "schema": { "$ref": "#/entities/Farm" },
+      "description": "Private farm cloud save belonging strictly to userId."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public non-PII ranking entry visible to signed-in players."
+    },
+    "/gifts/{giftId}": {
+      "schema": { "$ref": "#/entities/Gift" },
+      "description": "Small friendly gifts between signed-in players."
+    },
+    "/weeklyChallenges/{weekId}": {
+      "schema": { "$ref": "#/entities/WeeklyChallenge" },
+      "description": "Cooperative weekly harvest and order goal."
+    },
+    "/redeemCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/RedeemCode" },
+      "description": "Admin-managed gift codes redeemable atomically by players."
+    },
+    "/redeemCodes/{codeId}/redemptions/{userId}": {
+      "schema": { "$ref": "#/entities/Redemption" },
+      "description": "Per-user redemption marker ensuring each player can redeem a code at most once."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMarker" },
+      "description": "Trusted admin allowlist collection managed out-of-band."
+    }
+  }
+}

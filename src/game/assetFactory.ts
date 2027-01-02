@@ -866,6 +866,455 @@ export class AssetFactory {
         }
         break;
       }
+
+      case 'clover': {
+        // Lush trefoil clover patches with tiny magenta flower heads
+        const stemGeo = this.geo('cloverStem', () => new THREE.CylinderGeometry(0.01, 0.013, 0.24, 5));
+        const lobeGeo = this.geo('cloverLobe', () => new THREE.SphereGeometry(0.055, 6, 4));
+        const bloomGeo = this.geo('cloverBloom', () => new THREE.DodecahedronGeometry(0.048, 0));
+        const bloomMat = isGolden
+          ? this.mats.goldMetal
+          : this.mat('cloverBloomMat', () =>
+              new THREE.MeshStandardMaterial({ color: 0xd87fb0, roughness: 0.72 }),
+            );
+        const tuftOffsets = [
+          [-0.44, -0.36],
+          [0.0, -0.4],
+          [0.44, -0.34],
+          [-0.38, 0.02],
+          [0.05, 0.04],
+          [0.42, 0.06],
+          [-0.4, 0.38],
+          [0.02, 0.42],
+          [0.4, 0.36],
+        ];
+        for (let i = 0; i < tuftOffsets.length; i++) {
+          const [ox, oz] = tuftOffsets[i];
+          const tuft = new THREE.Group();
+          tuft.position.set(ox, 0, oz);
+          const stems = isFruiting ? 4 : 3;
+          for (let s = 0; s < stems; s++) {
+            const ang = (s / stems) * Math.PI * 2 + i * 0.7;
+            const sg = new THREE.Group();
+            sg.rotation.y = ang;
+            const h = isFruiting ? 0.26 + (s % 2) * 0.07 : 0.17;
+            const st = new THREE.Mesh(stemGeo, foliageMat);
+            st.scale.y = h / 0.24;
+            st.position.set(0.04, h * 0.5, 0);
+            st.rotation.z = -0.18;
+            sg.add(st);
+            // Trefoil 3-lobe leaf cluster
+            for (let l = 0; l < 3; l++) {
+              const la = (l / 3) * Math.PI * 2;
+              const lobe = new THREE.Mesh(lobeGeo, foliageMat);
+              lobe.scale.set(1.1, 0.28, 0.85);
+              lobe.position.set(0.06 + Math.cos(la) * 0.048, h, Math.sin(la) * 0.048);
+              sg.add(lobe);
+            }
+            tuft.add(sg);
+          }
+          if (isFruiting && i % 2 === 0) {
+            const bl = new THREE.Mesh(bloomGeo, bloomMat);
+            bl.position.set(0, 0.34, 0);
+            bl.scale.set(1.0, 0.82, 1.0);
+            tuft.add(bl);
+          }
+          group.add(tuft);
+        }
+        break;
+      }
+
+      case 'potato': {
+        // Ridged soil mounds with bushy foliage, white blossoms & half-buried golden tubers
+        const stalkGeo = this.geo('potatoStalk', () => new THREE.CylinderGeometry(0.016, 0.022, 0.42, 5));
+        const leafGeo = this.geo('potatoLeaf', () => new THREE.SphereGeometry(0.11, 7, 5));
+        const tuberGeo = this.geo('potatoTuber', () => new THREE.SphereGeometry(0.1, 9, 7));
+        const blossomGeo = this.geo('potatoBlossom', () => new THREE.SphereGeometry(0.036, 6, 5));
+        const blossomMat = this.mat('potatoBlossomMat', () =>
+          new THREE.MeshStandardMaterial({ color: 0xf4f0e4, roughness: 0.65 }),
+        );
+        for (let i = 0; i < positions.length; i++) {
+          const [ox, oz] = positions[i];
+          const plant = new THREE.Group();
+          plant.position.set(ox, 0, oz);
+          const mound = new THREE.Mesh(moundGeo, this.mats.soilMound);
+          mound.scale.set(1.35, 0.72, 1.15);
+          plant.add(mound);
+          const stems = isFruiting ? 4 : 3;
+          for (let s = 0; s < stems; s++) {
+            const a = (s / stems) * Math.PI * 2 + i * 0.5;
+            const st = new THREE.Mesh(stalkGeo, this.mats.stemGreen);
+            st.position.set(Math.cos(a) * 0.08, 0.28, Math.sin(a) * 0.08);
+            st.rotation.set(Math.sin(a) * 0.28, 0, -Math.cos(a) * 0.28);
+            plant.add(st);
+            const lf = new THREE.Mesh(leafGeo, foliageMat);
+            lf.scale.set(1.15, 0.52, 0.85);
+            lf.position.set(Math.cos(a) * 0.17, 0.44, Math.sin(a) * 0.17);
+            plant.add(lf);
+          }
+          if (isFruiting) {
+            const bl = new THREE.Mesh(blossomGeo, isGolden ? this.mats.goldMetal : blossomMat);
+            bl.position.set(0.06, 0.54, -0.04);
+            plant.add(bl);
+            for (let t = 0; t < (isGolden ? 3 : 2); t++) {
+              const ta = t * 2.1 + i;
+              const tb = new THREE.Mesh(tuberGeo, fruitMat);
+              tb.scale.set(1.32, 0.76, 0.92);
+              tb.position.set(Math.cos(ta) * 0.2, 0.06, Math.sin(ta) * 0.18);
+              tb.rotation.y = ta;
+              plant.add(tb);
+            }
+          }
+          group.add(plant);
+        }
+        break;
+      }
+
+      case 'onion': {
+        // Plump purple-burgundy onion bulbs peeking out with tall hollow tubular green stalks
+        const bulbGeo = this.geo('onionBulb', () => new THREE.SphereGeometry(0.145, 11, 8));
+        const neckGeo = this.geo('onionNeck', () => new THREE.CylinderGeometry(0.036, 0.062, 0.16, 7));
+        const tubeGeo = this.geo('onionTube', () => new THREE.CylinderGeometry(0.011, 0.022, 0.62, 6));
+        const bulbMat = isGolden
+          ? fruitMat
+          : this.mat('onionBulbMat', () =>
+              new THREE.MeshStandardMaterial({ color: 0xb24b6b, roughness: 0.44, metalness: 0.04 }),
+            );
+        for (let i = 0; i < positions.length; i++) {
+          const [ox, oz] = positions[i];
+          const plant = new THREE.Group();
+          plant.position.set(ox, 0, oz);
+          const mound = new THREE.Mesh(moundGeo, this.mats.soilMound);
+          mound.scale.set(1.1, 0.46, 1.1);
+          plant.add(mound);
+          const bulb = new THREE.Mesh(bulbGeo, isFruiting ? bulbMat : this.mats.leafLight);
+          const bsc = isFruiting ? (isGolden ? 1.18 : 1.0) : 0.45;
+          bulb.scale.set(bsc * 1.12, bsc * 0.88, bsc * 1.12);
+          bulb.position.y = 0.09 * bsc;
+          plant.add(bulb);
+          const neck = new THREE.Mesh(neckGeo, isFruiting ? bulbMat : foliageMat);
+          neck.position.y = 0.2 * bsc;
+          plant.add(neck);
+          const blades = isFruiting ? 5 : 3;
+          for (let b = 0; b < blades; b++) {
+            const ba = (b / blades) * Math.PI * 2 + i * 0.4;
+            const stalk = new THREE.Mesh(tubeGeo, foliageMat);
+            const h = isFruiting ? 0.56 + (b % 2) * 0.14 : 0.36;
+            stalk.scale.y = h / 0.62;
+            stalk.position.set(Math.cos(ba) * 0.045, 0.22 + h * 0.46, Math.sin(ba) * 0.045);
+            stalk.rotation.set(Math.sin(ba) * 0.26, 0, -Math.cos(ba) * 0.26);
+            plant.add(stalk);
+          }
+          group.add(plant);
+        }
+        break;
+      }
+
+      case 'rice': {
+        // Dense graceful arched paddy rice stalks with drooping golden-ivory grain panicles
+        const stalkGeo = this.geo('riceStalk', () => {
+          const curve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(0, 0, 0),
+            new THREE.Vector3(0.02, 0.36, 0),
+            new THREE.Vector3(0.11, 0.66, 0),
+            new THREE.Vector3(0.24, 0.58, 0),
+          ]);
+          return new THREE.TubeGeometry(curve, 10, 0.011, 5, false);
+        });
+        const panicleGeo = this.geo('ricePanicle', () => new THREE.CapsuleGeometry(0.028, 0.19, 3, 6));
+        const waterGlintGeo = this.geo('ricePaddyRing', () => new THREE.CircleGeometry(0.72, 16));
+        const paddyMat = this.mat('ricePaddyWater', () =>
+          new THREE.MeshStandardMaterial({
+            color: 0x5c8e8a,
+            roughness: 0.18,
+            metalness: 0.12,
+            transparent: true,
+            opacity: 0.42,
+          }),
+        );
+        const puddle = new THREE.Mesh(waterGlintGeo, paddyMat);
+        puddle.rotation.x = -Math.PI * 0.5;
+        puddle.position.y = 0.025;
+        group.add(puddle);
+
+        for (let i = 0; i < positions.length; i++) {
+          const [ox, oz] = positions[i];
+          const clump = new THREE.Group();
+          clump.position.set(ox, 0, oz);
+          const count = isFruiting ? 7 : 5;
+          for (let s = 0; s < count; s++) {
+            const ang = (s / count) * Math.PI * 2 + i * 0.5;
+            const sg = new THREE.Group();
+            sg.rotation.y = ang;
+            const st = new THREE.Mesh(stalkGeo, foliageMat);
+            const hsc = isFruiting ? 1.0 + (s % 2) * 0.1 : 0.68;
+            st.scale.set(0.95, hsc, 0.95);
+            sg.add(st);
+            if (isFruiting) {
+              const pan = new THREE.Mesh(panicleGeo, fruitMat);
+              pan.position.set(0.26, 0.52 * hsc, 0);
+              pan.rotation.z = -1.18;
+              sg.add(pan);
+            }
+            clump.add(sg);
+          }
+          group.add(clump);
+        }
+        break;
+      }
+
+      case 'sesame': {
+        // Tall upright sesame stalks with opposite green leaves, cream bell flowers & seed pods
+        const stemGeo = this.geo('sesameStem', () => new THREE.CylinderGeometry(0.014, 0.022, 0.88, 6));
+        const podGeo = this.geo('sesamePod', () => new THREE.CapsuleGeometry(0.026, 0.08, 3, 5));
+        const flwGeo = this.geo('sesameFlw', () => new THREE.ConeGeometry(0.036, 0.06, 6));
+        const flwMat = this.mat('sesameFlwMat', () =>
+          new THREE.MeshStandardMaterial({ color: 0xf7ebd0, roughness: 0.6 }),
+        );
+        for (let i = 0; i < positions.length; i++) {
+          const [ox, oz] = positions[i];
+          const plant = new THREE.Group();
+          plant.position.set(ox, 0, oz);
+          const stems = isFruiting ? 3 : 2;
+          for (let s = 0; s < stems; s++) {
+            const a = (s / stems) * Math.PI * 2 + i * 0.8;
+            const sg = new THREE.Group();
+            sg.position.set(Math.cos(a) * 0.09, 0, Math.sin(a) * 0.09);
+            sg.rotation.y = a;
+            const h = isFruiting ? 0.88 + (s % 2) * 0.14 : 0.52;
+            const st = new THREE.Mesh(stemGeo, this.mats.stemGreen);
+            st.scale.y = h / 0.88;
+            st.position.y = h * 0.5;
+            sg.add(st);
+            for (let t = 0; t < (isFruiting ? 4 : 2); t++) {
+              const py = 0.22 + t * 0.16;
+              const lf = new THREE.Mesh(leafBladeGeo, foliageMat);
+              lf.scale.set(0.65, 0.65, 0.65);
+              lf.position.set(0.02, py, 0);
+              lf.rotation.y = t % 2 === 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+              sg.add(lf);
+              if (isFruiting) {
+                const pod = new THREE.Mesh(podGeo, fruitMat);
+                pod.position.set(t % 2 === 0 ? 0.042 : -0.042, py + 0.04, 0.01);
+                pod.rotation.z = t % 2 === 0 ? -0.25 : 0.25;
+                sg.add(pod);
+              }
+            }
+            if (isFruiting) {
+              const topFlw = new THREE.Mesh(flwGeo, isGolden ? this.mats.goldMetal : flwMat);
+              topFlw.position.y = h;
+              topFlw.rotation.x = Math.PI;
+              sg.add(topFlw);
+            }
+            plant.add(sg);
+          }
+          group.add(plant);
+        }
+        break;
+      }
+
+      case 'grape': {
+        // Heritage wooden vineyard trellis/arbor with twisting vine, broad leaves & glossy grape clusters
+        const postGeo = this.geo('grapePost', () => new THREE.CylinderGeometry(0.045, 0.055, 1.15, 7));
+        const beamGeo = this.geo('grapeBeam', () => new THREE.BoxGeometry(1.36, 0.055, 0.065));
+        const grapeGeo = this.geo('grapeBerry', () => new THREE.SphereGeometry(0.046, 7, 6));
+        const vineLeafGeo = this.geo('grapeLeaf', () => new THREE.DodecahedronGeometry(0.16, 0));
+        const grapeMat = isGolden
+          ? fruitMat
+          : this.mat('grapeGlossMat', () =>
+              new THREE.MeshStandardMaterial({ color: 0x6f327e, roughness: 0.26, metalness: 0.06 }),
+            );
+        for (const px of [-0.58, 0.58]) {
+          const post = new THREE.Mesh(postGeo, this.mats.woodDark);
+          post.position.set(px, 0.57, 0);
+          group.add(post);
+        }
+        const beam = new THREE.Mesh(beamGeo, this.mats.woodDark);
+        beam.position.set(0, 1.08, 0);
+        group.add(beam);
+        // Winding woody vine stem
+        const vine = new THREE.Mesh(
+          this.geo('grapeVineStem', () => {
+            const c = new THREE.CatmullRomCurve3([
+              new THREE.Vector3(-0.56, 0.02, 0.04),
+              new THREE.Vector3(-0.46, 0.45, -0.04),
+              new THREE.Vector3(-0.52, 0.92, 0.05),
+              new THREE.Vector3(0.0, 1.12, 0.0),
+              new THREE.Vector3(0.52, 1.1, -0.04),
+            ]);
+            return new THREE.TubeGeometry(c, 14, 0.032, 6, false);
+          }),
+          this.mats.woodDark,
+        );
+        group.add(vine);
+        // Leaf canopy along top beam
+        const leafCount = isFruiting ? 8 : 5;
+        for (let l = 0; l < leafCount; l++) {
+          const lx = -0.5 + (l / Math.max(1, leafCount - 1)) * 1.0;
+          const lf = new THREE.Mesh(vineLeafGeo, foliageMat);
+          lf.scale.set(1.25, 0.5, 1.05);
+          lf.position.set(lx, 1.12 + (l % 2) * 0.06, (l % 2 === 0 ? 1 : -1) * 0.14);
+          group.add(lf);
+        }
+        if (isFruiting) {
+          const clusterXs = isGolden ? [-0.4, -0.13, 0.15, 0.42] : [-0.34, 0.0, 0.34];
+          for (const cx of clusterXs) {
+            const cg = new THREE.Group();
+            cg.position.set(cx, 0.96, cx % 0.2 === 0 ? 0.1 : -0.08);
+            const rows: Array<[number, number, number]> = [
+              [-0.045, 0, 0], [0.045, 0, 0], [0, 0, 0.045],
+              [-0.035, -0.075, 0.02], [0.035, -0.075, -0.02], [0, -0.075, -0.04],
+              [0, -0.145, 0],
+            ];
+            for (const [bx, by, bz] of rows) {
+              const b = new THREE.Mesh(grapeGeo, grapeMat);
+              b.position.set(bx, by, bz);
+              cg.add(b);
+            }
+            group.add(cg);
+          }
+        }
+        break;
+      }
+
+      case 'fig': {
+        // Gnarled heritage fig sapling with wide lobed canopy & teardrop purple figs
+        const trunkGeo = this.geo('figTrunk', () => new THREE.CylinderGeometry(0.085, 0.135, 0.78, 8));
+        const canopyGeo = this.geo('figCanopy', () => new THREE.DodecahedronGeometry(0.32, 1));
+        const figGeo = this.geo('figFruit', () => {
+          const pts = [
+            new THREE.Vector2(0.001, 0),
+            new THREE.Vector2(0.055, 0.025),
+            new THREE.Vector2(0.068, 0.07),
+            new THREE.Vector2(0.042, 0.115),
+            new THREE.Vector2(0.016, 0.145),
+            new THREE.Vector2(0.001, 0.155),
+          ];
+          return new THREE.LatheGeometry(pts, 10);
+        });
+        const trunk = new THREE.Mesh(trunkGeo, this.mats.woodDark);
+        trunk.position.y = 0.39;
+        group.add(trunk);
+        for (let p = 0; p < (isFruiting ? 5 : 3); p++) {
+          const a = (p / 5) * Math.PI * 2;
+          const pf = new THREE.Mesh(canopyGeo, foliageMat);
+          pf.position.set(
+            p === 0 ? 0 : Math.cos(a) * 0.28,
+            p === 0 ? 1.02 : 0.88,
+            p === 0 ? 0 : Math.sin(a) * 0.28,
+          );
+          pf.scale.set(1.12, 0.72, 1.08);
+          group.add(pf);
+        }
+        if (isFruiting) {
+          const count = isGolden ? 7 : 5;
+          for (let f = 0; f < count; f++) {
+            const fa = (f / count) * Math.PI * 2 + 0.3;
+            const fg = new THREE.Mesh(figGeo, fruitMat);
+            fg.position.set(Math.cos(fa) * 0.34, 0.7 + (f % 2) * 0.14, Math.sin(fa) * 0.34);
+            group.add(fg);
+          }
+        }
+        break;
+      }
+
+      case 'pomegranate': {
+        // Branching pomegranate shrub with glossy foliage & ruby fruits crowned with calyxes
+        const trunkGeo = this.geo('pomTrunk', () => new THREE.CylinderGeometry(0.07, 0.11, 0.68, 7));
+        const bushGeo = this.geo('pomBush', () => new THREE.DodecahedronGeometry(0.28, 1));
+        const fruitGeo = this.geo('pomFruit', () => new THREE.SphereGeometry(0.095, 11, 9));
+        const crownGeo = this.geo('pomCrown', () => new THREE.ConeGeometry(0.036, 0.055, 5));
+        const trunk = new THREE.Mesh(trunkGeo, this.mats.woodDark);
+        trunk.position.y = 0.34;
+        group.add(trunk);
+        for (let b = 0; b < (isFruiting ? 4 : 3); b++) {
+          const ba = (b / 4) * Math.PI * 2 + 0.4;
+          const bf = new THREE.Mesh(bushGeo, foliageMat);
+          bf.position.set(b === 0 ? 0 : Math.cos(ba) * 0.26, b === 0 ? 0.92 : 0.78, b === 0 ? 0 : Math.sin(ba) * 0.26);
+          bf.scale.set(1.08, 0.85, 1.08);
+          group.add(bf);
+        }
+        if (isFruiting) {
+          const pomMat = isGolden
+            ? fruitMat
+            : this.mat('pomGlossMat', () =>
+                new THREE.MeshStandardMaterial({ color: 0xb5282c, roughness: 0.32, metalness: 0.05 }),
+              );
+          const count = isGolden ? 7 : 5;
+          for (let p = 0; p < count; p++) {
+            const pa = (p / count) * Math.PI * 2;
+            const pg = new THREE.Group();
+            pg.position.set(Math.cos(pa) * 0.34, 0.78 + (p % 2) * 0.16, Math.sin(pa) * 0.34);
+            const ball = new THREE.Mesh(fruitGeo, pomMat);
+            ball.scale.set(1.05, 0.94, 1.05);
+            pg.add(ball);
+            const cr = new THREE.Mesh(crownGeo, pomMat);
+            cr.position.y = 0.095;
+            cr.rotation.x = Math.PI;
+            pg.add(cr);
+            group.add(pg);
+          }
+        }
+        break;
+      }
+
+      case 'saffron': {
+        // Rare violet saffron crocus flowers with vivid crimson stigma threads & golden anthers
+        const bladeGeo = this.geo('saffronBlade', () => new THREE.CylinderGeometry(0.008, 0.015, 0.42, 4));
+        const petalGeo = this.geo('saffronPetal', () => new THREE.SphereGeometry(0.08, 8, 6));
+        const threadGeo = this.geo('saffronThread', () => new THREE.CylinderGeometry(0.006, 0.01, 0.14, 4));
+        const petalMat = isGolden
+          ? this.mats.goldMetal
+          : this.mat('saffronPetalMat', () =>
+              new THREE.MeshStandardMaterial({ color: 0x9e53b8, roughness: 0.42, metalness: 0.04 }),
+            );
+        const stigmaMat = this.mat('saffronStigmaMat', () =>
+          new THREE.MeshStandardMaterial({ color: 0xc73a1f, roughness: 0.45, emissive: 0x3b0c04, emissiveIntensity: 0.2 }),
+        );
+        const spots = [
+          [-0.38, -0.32],
+          [0.36, -0.34],
+          [0, 0],
+          [-0.34, 0.34],
+          [0.38, 0.32],
+        ];
+        for (let i = 0; i < spots.length; i++) {
+          const [ox, oz] = spots[i];
+          const tuft = new THREE.Group();
+          tuft.position.set(ox, 0, oz);
+          // Thin arching grass blades
+          for (let g = 0; g < 6; g++) {
+            const ga = (g / 6) * Math.PI * 2 + i;
+            const bl = new THREE.Mesh(bladeGeo, foliageMat);
+            bl.position.set(Math.cos(ga) * 0.05, 0.18, Math.sin(ga) * 0.05);
+            bl.rotation.set(Math.sin(ga) * 0.42, 0, -Math.cos(ga) * 0.42);
+            tuft.add(bl);
+          }
+          if (isFruiting) {
+            const cup = new THREE.Group();
+            cup.position.y = 0.36;
+            for (let p = 0; p < 6; p++) {
+              const pa = (p / 6) * Math.PI * 2;
+              const pet = new THREE.Mesh(petalGeo, petalMat);
+              pet.scale.set(0.62, 1.38, 0.28);
+              pet.position.set(Math.cos(pa) * 0.075, 0.03, Math.sin(pa) * 0.075);
+              pet.rotation.set(Math.sin(pa) * 0.48, -pa, -Math.cos(pa) * 0.48);
+              cup.add(pet);
+            }
+            // Iconic 3 vivid red saffron threads draping outward
+            for (let s = 0; s < 3; s++) {
+              const sa = (s / 3) * Math.PI * 2 + 0.3;
+              const th = new THREE.Mesh(threadGeo, stigmaMat);
+              th.position.set(Math.cos(sa) * 0.055, 0.09, Math.sin(sa) * 0.055);
+              th.rotation.set(Math.sin(sa) * 0.72, 0, -Math.cos(sa) * 0.72);
+              cup.add(th);
+            }
+            tuft.add(cup);
+          }
+          group.add(tuft);
+        }
+        break;
+      }
     }
 
     // Subtle golden sparkle halo ring at base of Golden Variant crops

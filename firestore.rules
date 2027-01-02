@@ -1,0 +1,348 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCodeId(id) {
+      return id is string && id.size() >= 4 && id.size() <= 32 && id.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (
+          request.auth.token.email == 'hah12aha12345@gmail.com' &&
+          request.auth.token.email_verified == true
+        ) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidFarm(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'displayName', 'stage', 'coins', 'gems', 'xp',
+        'totalEarned', 'totalHarvests', 'totalOrdersFulfilled',
+        'barnCapacity', 'saveData', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'displayName', 'stage', 'coins', 'gems', 'xp',
+        'totalEarned', 'totalHarvests', 'totalOrdersFulfilled',
+        'barnCapacity', 'saveData', 'createdAt', 'updatedAt'
+      ]) &&
+      data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId &&
+      data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 40 &&
+      data.stage is number && data.stage >= 1 && data.stage <= 16 &&
+      data.coins is number && data.coins >= 0 && data.coins <= 100000000 &&
+      data.gems is number && data.gems >= 0 && data.gems <= 1000000 &&
+      data.xp is number && data.xp >= 0 && data.xp <= 100000000 &&
+      data.totalEarned is number && data.totalEarned >= 0 && data.totalEarned <= 1000000000 &&
+      data.totalHarvests is number && data.totalHarvests >= 0 && data.totalHarvests <= 10000000 &&
+      data.totalOrdersFulfilled is number && data.totalOrdersFulfilled >= 0 && data.totalOrdersFulfilled <= 10000000 &&
+      data.barnCapacity is number && data.barnCapacity >= 20 && data.barnCapacity <= 500 &&
+      data.saveData is map && data.saveData.keys().size() <= 40 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboard(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'displayName', 'stage', 'totalEarned',
+        'totalOrdersFulfilled', 'totalHarvests', 'isPublic', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'ownerId', 'displayName', 'stage', 'totalEarned',
+        'totalOrdersFulfilled', 'totalHarvests', 'isPublic', 'hideName',
+        'ownedDecorations', 'unlockedAnimalsCount', 'barnCapacity', 'updatedAt'
+      ]) &&
+      data.ownerId is string && isValidId(data.ownerId) && data.ownerId == userId &&
+      data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 40 &&
+      data.stage is number && data.stage >= 1 && data.stage <= 16 &&
+      data.totalEarned is number && data.totalEarned >= 0 && data.totalEarned <= 1000000000 &&
+      data.totalOrdersFulfilled is number && data.totalOrdersFulfilled >= 0 && data.totalOrdersFulfilled <= 10000000 &&
+      data.totalHarvests is number && data.totalHarvests >= 0 && data.totalHarvests <= 10000000 &&
+      data.isPublic is bool &&
+      (!('hideName' in data) || data.hideName is bool) &&
+      (!('ownedDecorations' in data) || (data.ownedDecorations is list && data.ownedDecorations.size() <= 10 && (data.ownedDecorations.size() == 0 || data.ownedDecorations[0] is string))) &&
+      (!('unlockedAnimalsCount' in data) || (data.unlockedAnimalsCount is number && data.unlockedAnimalsCount >= 0 && data.unlockedAnimalsCount <= 20)) &&
+      (!('barnCapacity' in data) || (data.barnCapacity is number && data.barnCapacity >= 20 && data.barnCapacity <= 500)) &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidGift(data) {
+      return data.keys().hasAll([
+        'fromUid', 'fromName', 'toUid', 'itemKind', 'qty', 'claimed', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'fromUid', 'fromName', 'toUid', 'itemKind', 'qty', 'claimed', 'createdAt', 'updatedAt'
+      ]) &&
+      data.fromUid is string && isValidId(data.fromUid) &&
+      data.toUid is string && isValidId(data.toUid) &&
+      data.fromName is string && data.fromName.size() >= 2 && data.fromName.size() <= 40 &&
+      data.itemKind is string && data.itemKind in ['wheat', 'egg', 'coins'] &&
+      data.qty is number && data.qty >= 1 && data.qty <= 200 &&
+      data.claimed is bool &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidWeekId(id) {
+      return id is string && id.size() == 8 && id.matches('^[0-9]{4}-W[0-9]{2}$');
+    }
+
+    function isValidWeeklyChallenge(data, weekId) {
+      return data.keys().hasAll([
+        'weekId', 'harvestTotal', 'ordersTotal', 'targetHarvests', 'targetOrders', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'weekId', 'harvestTotal', 'ordersTotal', 'targetHarvests', 'targetOrders', 'updatedAt'
+      ]) &&
+      data.weekId is string && isValidWeekId(data.weekId) && data.weekId == weekId &&
+      data.harvestTotal is number && data.harvestTotal >= 0 && data.harvestTotal <= 10000000 &&
+      data.ordersTotal is number && data.ordersTotal >= 0 && data.ordersTotal <= 1000000 &&
+      data.targetHarvests is number && data.targetHarvests == 500 &&
+      data.targetOrders is number && data.targetOrders == 120 &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidRedeemCode(data, codeId) {
+      return data.keys().hasAll([
+        'code', 'rewardCoins', 'rewardGems', 'rewardXp', 'rewardSeeds',
+        'note', 'maxUses', 'usesCount', 'active', 'createdBy',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'code', 'rewardCoins', 'rewardGems', 'rewardXp', 'rewardSeeds',
+        'note', 'maxUses', 'usesCount', 'active', 'createdBy',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.code is string && isValidCodeId(data.code) && data.code == codeId &&
+      data.rewardCoins is number && data.rewardCoins >= 0 && data.rewardCoins <= 1000000 &&
+      data.rewardGems is number && data.rewardGems >= 0 && data.rewardGems <= 10000 &&
+      data.rewardXp is number && data.rewardXp >= 0 && data.rewardXp <= 50000 &&
+      data.rewardSeeds is number && data.rewardSeeds >= 0 && data.rewardSeeds <= 100 &&
+      data.note is string && data.note.size() <= 80 &&
+      data.maxUses is number && data.maxUses >= 1 && data.maxUses <= 1000 &&
+      data.usesCount is number && data.usesCount >= 0 && data.usesCount <= data.maxUses &&
+      data.active is bool &&
+      data.createdBy is string && isValidId(data.createdBy) &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidRedemption(data, codeId, userId) {
+      return data.keys().hasAll(['codeId', 'userId', 'displayName', 'redeemedAt']) &&
+      data.keys().hasOnly(['codeId', 'userId', 'displayName', 'redeemedAt']) &&
+      data.codeId is string && isValidCodeId(data.codeId) && data.codeId == codeId &&
+      data.userId is string && isValidId(data.userId) && data.userId == userId &&
+      data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 40 &&
+      data.redeemedAt is timestamp;
+    }
+
+    // Trusted Admin Allowlist (managed out-of-band)
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (userId == request.auth.uid || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // Private Farm Cloud Saves
+    match /farms/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidFarm(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (request.auth.uid == userId || isAdmin());
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidFarm(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'stage', 'coins', 'gems', 'xp',
+            'totalEarned', 'totalHarvests', 'totalOrdersFulfilled',
+            'barnCapacity', 'saveData', 'updatedAt'
+          ])) ||
+          isAdmin()
+        );
+
+      allow delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Public Non-PII Leaderboard
+    match /leaderboard/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.isPublic == true;
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidLeaderboard(incoming(), userId) &&
+        incoming().updatedAt == request.time &&
+        (request.auth.uid == userId || isAdmin());
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidLeaderboard(incoming(), userId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().updatedAt == request.time &&
+        (
+          (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'stage', 'totalEarned',
+            'totalOrdersFulfilled', 'totalHarvests', 'isPublic', 'hideName',
+            'ownedDecorations', 'unlockedAnimalsCount', 'barnCapacity', 'updatedAt'
+          ])) ||
+          isAdmin()
+        );
+
+      allow delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Small Friendly Gifts Between Signed-In Players
+    match /gifts/{giftId} {
+      allow get: if isSignedIn() && isValidId(giftId) && (
+        resource.data.toUid == request.auth.uid ||
+        resource.data.fromUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.toUid == request.auth.uid ||
+        resource.data.fromUid == request.auth.uid ||
+        isAdmin()
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(giftId) &&
+        isValidGift(incoming()) &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().toUid != request.auth.uid &&
+        incoming().claimed == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(giftId) &&
+        isValidGift(incoming()) &&
+        existing().toUid == request.auth.uid &&
+        existing().claimed == false &&
+        incoming().claimed == true &&
+        incoming().fromUid == existing().fromUid &&
+        incoming().toUid == existing().toUid &&
+        incoming().itemKind == existing().itemKind &&
+        incoming().qty == existing().qty &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['claimed', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(giftId) && (
+        resource.data.toUid == request.auth.uid ||
+        resource.data.fromUid == request.auth.uid ||
+        isAdmin()
+      );
+    }
+
+    // Cooperative Weekly Goal Shared by Close Friends & Family
+    match /weeklyChallenges/{weekId} {
+      allow get: if isSignedIn() && isValidWeekId(weekId);
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+        isValidWeekId(weekId) &&
+        isValidWeeklyChallenge(incoming(), weekId) &&
+        incoming().harvestTotal >= 0 && incoming().harvestTotal <= 500 &&
+        incoming().ordersTotal >= 0 && incoming().ordersTotal <= 100 &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidWeekId(weekId) &&
+        isValidWeeklyChallenge(incoming(), weekId) &&
+        incoming().weekId == existing().weekId &&
+        incoming().targetHarvests == existing().targetHarvests &&
+        incoming().targetOrders == existing().targetOrders &&
+        incoming().harvestTotal >= existing().harvestTotal &&
+        incoming().harvestTotal <= existing().harvestTotal + 500 &&
+        incoming().ordersTotal >= existing().ordersTotal &&
+        incoming().ordersTotal <= existing().ordersTotal + 100 &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['harvestTotal', 'ordersTotal', 'updatedAt']);
+
+      allow delete: if isAdmin();
+    }
+
+    // Single-use / Limited-use Redeem Codes
+    match /redeemCodes/{codeId} {
+      allow get: if isSignedIn() && isValidCodeId(codeId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin() &&
+        isValidCodeId(codeId) &&
+        isValidRedeemCode(incoming(), codeId) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().usesCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidCodeId(codeId) &&
+        isValidRedeemCode(incoming(), codeId) &&
+        incoming().code == existing().code &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().active == true &&
+            existing().usesCount < existing().maxUses &&
+            incoming().usesCount == existing().usesCount + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['usesCount', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/redeemCodes/$(codeId)/redemptions/$(request.auth.uid))
+          )
+        );
+
+      allow delete: if isAdmin() && isValidCodeId(codeId);
+
+      // Per-user atomic redemption receipts
+      match /redemptions/{userId} {
+        allow get: if isSignedIn() && isValidCodeId(codeId) && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isAdmin();
+
+        allow create: if isSignedIn() &&
+          isValidCodeId(codeId) &&
+          isValidId(userId) &&
+          request.auth.uid == userId &&
+          isValidRedemption(incoming(), codeId, userId) &&
+          incoming().redeemedAt == request.time &&
+          !exists(/databases/$(database)/documents/redeemCodes/$(codeId)/redemptions/$(userId)) &&
+          get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.active == true &&
+          get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.usesCount < get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.maxUses &&
+          getAfter(/databases/$(database)/documents/redeemCodes/$(codeId)).data.usesCount == get(/databases/$(database)/documents/redeemCodes/$(codeId)).data.usesCount + 1;
+
+        allow update, delete: if isAdmin() && isValidCodeId(codeId) && isValidId(userId);
+      }
+    }
+  }
+}

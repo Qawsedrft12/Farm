@@ -1,12 +1,15 @@
 import {
+  ArrowUpCircle,
   Camera,
   ChevronDown,
   ChevronUp,
+  CloudRain,
   Droplets,
   Eye,
   Hammer,
   Heart,
   Lock,
+  Music,
   Package,
   Scissors,
   Shovel,
@@ -18,11 +21,14 @@ import {
 import {
   CROP_ORDER,
   CROPS,
+  formatShortDuration,
+  getHerdUpgradeCost,
   ITEM_ORDER,
   ITEMS,
   LIVESTOCK,
   LIVESTOCK_ORDER,
   MAX_WORKSHOP_SLOTS,
+  RECIPE_STATION,
   RECIPES,
   STAGES,
 } from '../game/data';
@@ -55,11 +61,16 @@ interface BottomDockProps {
   onFeedLivestock: (id: LivestockId) => void;
   onFeedAllLivestock: () => void;
   onCareLivestock: (id: LivestockId) => void;
+  onUpgradeHerd: (id: LivestockId) => void;
+  onBuyLivestock: (id: LivestockId) => void;
   onStartCraft: (recipeId: ProductId) => void;
   onCollectCraft: (slotIndex: number) => void;
   onSellItem: (itemId: ItemId, qty: number, golden?: boolean) => void;
+  onUpgradeBarnCoins: () => void;
   onCameraPreset: (preset: CameraPreset) => void;
   onTimePreset: (preset: TimePreset) => void;
+  onToggleWeather: () => void;
+  onToggleAmbient: () => void;
   onSpeed: (mult: 1 | 2 | 4) => void;
 }
 
@@ -78,11 +89,16 @@ export function BottomDock({
   onFeedLivestock,
   onFeedAllLivestock,
   onCareLivestock,
+  onUpgradeHerd,
+  onBuyLivestock,
   onStartCraft,
   onCollectCraft,
   onSellItem,
+  onUpgradeBarnCoins,
   onCameraPreset,
   onTimePreset,
+  onToggleWeather,
+  onToggleAmbient,
   onSpeed,
 }: BottomDockProps) {
   const readyCraftCount = snap.craftingSlots.filter((s) => s.recipeId && s.ready).length;
@@ -158,7 +174,11 @@ export function BottomDock({
                     label: readyCraftCount > 0 ? `الورشة (${readyCraftCount})` : 'الورشة',
                     icon: Hammer,
                   },
-                  { id: 'storage', label: 'المخزن', icon: Package },
+                  {
+                    id: 'storage',
+                    label: `المخزن (${snap.barnUsed}/${snap.barnCapacity})`,
+                    icon: Package,
+                  },
                   { id: 'view', label: 'الكاميرا والشمس', icon: Camera },
                 ] as const
               ).map(({ id, label, icon: Icon }) => {
@@ -295,7 +315,7 @@ export function BottomDock({
                                 <span className="text-[#e8b449]">{def.seedCost} د.ز</span>
                               )}
                               <span className="mx-1 text-[#686457]">·</span>
-                              <span>{def.growSeconds}ث</span>
+                              <span>{formatShortDuration(def.growSeconds)}</span>
                             </div>
                           ) : (
                             <div className="text-[10px] text-[#8d8878]">
@@ -315,12 +335,16 @@ export function BottomDock({
                 {LIVESTOCK_ORDER.map((id) => {
                   const def = LIVESTOCK[id];
                   const st = snap.livestock.find((s) => s.id === id);
-                  const unlocked = st?.unlocked ?? def.stageRequired <= snap.stage;
+                  const unlocked = st?.unlocked ?? (def.stageRequired <= snap.stage && def.purchaseCost === 0);
+                  const canBuy = !unlocked && def.stageRequired <= snap.stage && def.purchaseCost > 0;
                   const readyCount = st?.readyCount ?? 0;
                   const progress = st?.progress ?? 0;
                   const fed = st?.fed ?? false;
                   const care = Math.round(st?.care ?? 100);
-                  const isFull = readyCount >= def.maxStored;
+                  const herdLv = st?.herdLevel ?? 1;
+                  const maxCap = def.maxStored * herdLv;
+                  const herdCost = getHerdUpgradeCost(id, herdLv);
+                  const isFull = readyCount >= maxCap;
                   const hasCropFeed = (snap.inventory[def.feedItem] ?? 0) >= def.feedQty;
                   const needsCare = care < 60;
 
@@ -369,7 +393,7 @@ export function BottomDock({
                           {/* Production & Care Bars */}
                           <div className="space-y-1">
                             <div className="flex items-center justify-between font-mono-num text-[9.5px] text-[#b8b2a2]">
-                              <span>جاهز: {readyCount}/{def.maxStored}</span>
+                              <span>جاهز: {readyCount}/{maxCap} · م{herdLv}</span>
                               <span className={!fed && !isFull ? 'text-[#eab64d]' : ''}>
                                 {isFull ? 'ممتلئ' : fed ? `${Math.round(progress * 100)}%` : 'جائع'}
                               </span>
@@ -459,8 +483,30 @@ export function BottomDock({
                                 <span>عناية</span>
                               </button>
                             </div>
+                            {herdLv < 3 && (
+                              <button
+                                type="button"
+                                onClick={() => onUpgradeHerd(id)}
+                                className="flex w-full cursor-pointer items-center justify-center gap-1 rounded border border-[#e2a735]/30 bg-[#211e14] py-0.5 font-mono-num text-[9.5px] font-semibold text-[#f3ce74] hover:bg-[#2c281b]"
+                              >
+                                <ArrowUpCircle className="h-2.5 w-2.5" />
+                                <span>قطيع {herdLv + 1} ({herdCost.toLocaleString()})</span>
+                              </button>
+                            )}
                           </div>
                         </>
+                      ) : canBuy ? (
+                        <button
+                          type="button"
+                          onClick={() => onBuyLivestock(id)}
+                          className={`flex w-full cursor-pointer items-center justify-center gap-1 rounded py-1.5 font-mono-num text-[10.5px] font-bold transition-colors ${
+                            snap.coins >= def.purchaseCost
+                              ? 'bg-[#e2a735] text-[#171812] hover:bg-[#eab64d]'
+                              : 'border border-[#e2a735]/35 bg-[#232016] text-[#d6b76c] hover:bg-[#2c281b]'
+                          }`}
+                        >
+                          <span>شراء ({def.purchaseCost.toLocaleString()} عملة)</span>
+                        </button>
                       ) : (
                         <div className="flex items-center justify-center gap-1 rounded bg-[#121510] py-1.5 text-[10px] text-[#8d8878]">
                           <Lock className="h-3 w-3" />
@@ -523,7 +569,7 @@ export function BottomDock({
                           <div className="font-mono-num text-[9px] text-[#c7bfa8]">
                             {slot.ready
                               ? 'انقر للاستلام'
-                              : `${Math.ceil(slot.duration - slot.elapsed)}ث متبقية`}
+                              : `${formatShortDuration(Math.ceil(slot.duration - slot.elapsed))} متبقية`}
                           </div>
                         </div>
                         {!slot.ready && (
@@ -573,13 +619,17 @@ export function BottomDock({
                             </span>
                             <span className="font-mono-num text-[10px] text-[#e8b449]">
                               {ITEMS[recipe.id].sellPrice}
+                              {(snap.stationLevels[RECIPE_STATION[recipe.id]] ?? 1) > 1
+                                ? ` · م${snap.stationLevels[RECIPE_STATION[recipe.id]]}`
+                                : ''}
                             </span>
                           </div>
                           {unlocked ? (
                             <div className="truncate text-[10px] text-[#a7a293]">
                               {recipe.ingredients
                                 .map((ing) => `${ing.qty} ${ITEMS[ing.itemId].name}`)
-                                .join(' + ')}
+                                .join(' + ')}{' '}
+                              · <span className="font-mono-num">{formatShortDuration(recipe.craftSeconds)}</span>
                             </div>
                           ) : (
                             <div className="text-[10px] text-[#8d8878]">
@@ -595,66 +645,104 @@ export function BottomDock({
             )}
 
             {tab === 'storage' && (
-              <div className="hr-scroll flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                {ITEM_ORDER.filter(
-                  (id) => (snap.inventory[id] ?? 0) > 0 || ITEMS[id].stageRequired <= snap.stage,
-                ).map((id) => {
-                  const def = ITEMS[id];
-                  const qty = snap.inventory[id] ?? 0;
-                  const goldenQty = snap.goldenInventory[id] ?? 0;
-
-                  return (
-                    <div
-                      key={id}
-                      className="flex shrink-0 flex-col gap-1.5 rounded-md border border-[#f4f1e8]/10 bg-[#1b1f18] p-2"
-                      style={{ minWidth: 118 }}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`font-mono-num font-bold ${
+                        snap.barnUsed >= snap.barnCapacity
+                          ? 'text-[#f08b6f]'
+                          : snap.barnUsed >= snap.barnCapacity * 0.85
+                            ? 'text-[#f3ce74]'
+                            : 'text-[#a9c894]'
+                      }`}
                     >
-                      <div className="flex items-center gap-2">
-                        <div className="flex h-8 w-8 items-center justify-center rounded bg-[#11140f]">
-                          <ItemIcon itemId={id} golden={goldenQty > 0} size={28} />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="truncate text-[11px] font-bold text-[#f4f1e8]">
-                            {def.name}
+                      السعة: {snap.barnUsed} / {snap.barnCapacity}
+                    </span>
+                    <span className="text-[#9e9888]">
+                      · عرض اليوم:{' '}
+                      <span className="font-bold text-[#f3ce74]">
+                        {ITEMS[snap.featuredItemId].name} (×1.4)
+                      </span>
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onUpgradeBarnCoins}
+                    className="cursor-pointer rounded border border-[#e2a735]/40 bg-[#252116] px-2.5 py-0.5 font-mono-num text-[10.5px] font-bold text-[#f6d67a] hover:bg-[#312c1d]"
+                  >
+                    +15 سعة ({snap.barnUpgradeCost.toLocaleString()} عملة)
+                  </button>
+                </div>
+                <div className="hr-scroll flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                  {ITEM_ORDER.filter(
+                    (id) => (snap.inventory[id] ?? 0) > 0 || ITEMS[id].stageRequired <= snap.stage,
+                  ).map((id) => {
+                    const def = ITEMS[id];
+                    const qty = snap.inventory[id] ?? 0;
+                    const goldenQty = snap.goldenInventory[id] ?? 0;
+                    const isFeatured = id === snap.featuredItemId;
+
+                    return (
+                      <div
+                        key={id}
+                        className={`flex shrink-0 flex-col gap-1.5 rounded-md border p-2 ${
+                          isFeatured
+                            ? 'border-[#e2a735]/60 bg-[#252116]'
+                            : 'border-[#f4f1e8]/10 bg-[#1b1f18]'
+                        }`}
+                        style={{ minWidth: 118 }}
+                      >
+                        <div className="flex items-center gap-2">
+                          <div className="flex h-8 w-8 items-center justify-center rounded bg-[#11140f]">
+                            <ItemIcon itemId={id} golden={goldenQty > 0} size={28} />
                           </div>
-                          <div className="flex items-center gap-1 font-mono-num text-[10px] text-[#b4af9f]">
-                            <span>×{qty}</span>
-                            {goldenQty > 0 && (
-                              <span className="flex items-center gap-0.5 text-[#f2c855]">
-                                <Sparkles className="h-2.5 w-2.5" />
-                                {goldenQty}
-                              </span>
-                            )}
+                          <div className="min-w-0">
+                            <div className="truncate text-[11px] font-bold text-[#f4f1e8]">
+                              {def.name}
+                            </div>
+                            <div className="flex items-center gap-1 font-mono-num text-[10px] text-[#b4af9f]">
+                              <span>×{qty}</span>
+                              {isFeatured && (
+                                <span className="text-[9px] font-bold text-[#f3ce74]">×1.4</span>
+                              )}
+                              {goldenQty > 0 && (
+                                <span className="flex items-center gap-0.5 text-[#f2c855]">
+                                  <Sparkles className="h-2.5 w-2.5" />
+                                  {goldenQty}
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={qty <= 0}
-                          onClick={() => onSellItem(id, 1, false)}
-                          className={`flex-1 cursor-pointer rounded px-2 py-0.5 font-mono-num text-[10px] font-medium transition-colors ${
-                            qty > 0
-                              ? 'bg-[#2a2e24] text-[#e8b449] hover:bg-[#363b2f]'
-                              : 'cursor-not-allowed bg-[#f4f1e8]/5 text-[#6e6a5f]'
-                          }`}
-                        >
-                          بيع {def.sellPrice}
-                        </button>
-                        {goldenQty > 0 && (
+                        <div className="flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => onSellItem(id, 1, true)}
-                            title="بيع النسخة الذهبية (×2.5 القيمة)"
-                            className="cursor-pointer rounded bg-[#4a3a18] px-1.5 py-0.5 font-mono-num text-[10px] font-semibold text-[#ffd873] hover:bg-[#5c481e]"
+                            disabled={qty <= 0}
+                            onClick={() => onSellItem(id, 1, false)}
+                            className={`flex-1 cursor-pointer rounded px-2 py-0.5 font-mono-num text-[10px] font-medium transition-colors ${
+                              qty > 0
+                                ? 'bg-[#2a2e24] text-[#e8b449] hover:bg-[#363b2f]'
+                                : 'cursor-not-allowed bg-[#f4f1e8]/5 text-[#6e6a5f]'
+                            }`}
                           >
-                            ★{Math.round(def.sellPrice * 2.5)}
+                            بيع {Math.round(def.sellPrice * (isFeatured ? 1.4 : 1))}
                           </button>
-                        )}
+                          {goldenQty > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => onSellItem(id, 1, true)}
+                              title="بيع النسخة الذهبية (×2.5 القيمة)"
+                              className="cursor-pointer rounded bg-[#4a3a18] px-1.5 py-0.5 font-mono-num text-[10px] font-semibold text-[#ffd873] hover:bg-[#5c481e]"
+                            >
+                              ★{Math.round(def.sellPrice * 2.5 * (isFeatured ? 1.4 : 1))}
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -702,22 +790,48 @@ export function BottomDock({
                     ))}
                   </div>
 
-                  <div className="flex items-center gap-1">
-                    <span className="ml-1 text-[11px] text-[#a7a293]">السرعة:</span>
-                    {([1, 2, 4] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => onSpeed(m)}
-                        className={`cursor-pointer rounded px-2 py-1 font-mono-num text-xs transition-colors ${
-                          snap.speedMultiplier === m
-                            ? 'bg-[#7ab362] font-bold text-[#12170f]'
-                            : 'border border-[#f4f1e8]/12 bg-[#1c2019] text-[#d9d3c4] hover:bg-[#262b21]'
-                        }`}
-                      >
-                        {m}×
-                      </button>
-                    ))}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={onToggleWeather}
+                      className={`flex cursor-pointer items-center gap-1 rounded px-2.5 py-1 text-xs transition-colors ${
+                        snap.weather === 'rain'
+                          ? 'bg-[#5fa4cf] font-bold text-[#0e151a]'
+                          : 'border border-[#f4f1e8]/12 bg-[#1c2019] text-[#d9d3c4] hover:bg-[#262b21]'
+                      }`}
+                    >
+                      <CloudRain className="h-3.5 w-3.5" />
+                      <span>{snap.weather === 'rain' ? 'مطر خير' : 'شمس صافية'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onToggleAmbient}
+                      className={`flex cursor-pointer items-center gap-1 rounded px-2.5 py-1 text-xs transition-colors ${
+                        !snap.ambientMuted
+                          ? 'bg-[#6fa457] font-bold text-[#10160d]'
+                          : 'border border-[#f4f1e8]/12 bg-[#1c2019] text-[#d9d3c4] hover:bg-[#262b21]'
+                      }`}
+                    >
+                      <Music className="h-3.5 w-3.5" />
+                      <span>{snap.ambientMuted ? 'الطبيعة مكتومة' : 'أصوات الطبيعة'}</span>
+                    </button>
+                    <div className="flex items-center gap-1">
+                      <span className="ml-1 text-[11px] text-[#a7a293]">السرعة:</span>
+                      {([1, 2, 4] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => onSpeed(m)}
+                          className={`cursor-pointer rounded px-2 py-1 font-mono-num text-xs transition-colors ${
+                            snap.speedMultiplier === m
+                              ? 'bg-[#7ab362] font-bold text-[#12170f]'
+                              : 'border border-[#f4f1e8]/12 bg-[#1c2019] text-[#d9d3c4] hover:bg-[#262b21]'
+                          }`}
+                        >
+                          {m}×
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               </div>

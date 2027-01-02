@@ -6,9 +6,16 @@
 class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
+  private ambientMuted = false;
+  private ambientTimer: number | null = null;
+  private ambientStarted = false;
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public isAmbientMuted(): boolean {
+    return this.ambientMuted;
   }
 
   public setMuted(muted: boolean): void {
@@ -18,6 +25,14 @@ class SoundEngine {
   public toggleMute(): boolean {
     this.muted = !this.muted;
     return this.muted;
+  }
+
+  public toggleAmbient(): boolean {
+    this.ambientMuted = !this.ambientMuted;
+    if (!this.ambientMuted) {
+      this.startAmbient();
+    }
+    return this.ambientMuted;
   }
 
   private ensureContext(): AudioContext | null {
@@ -31,6 +46,41 @@ class SoundEngine {
       void this.ctx.resume();
     }
     return this.ctx;
+  }
+
+  public startAmbient(): void {
+    if (this.ambientStarted) return;
+    this.ambientStarted = true;
+    // Soft periodic birdsong + gentle warm Arabic plucked note (offline Web Audio)
+    const scale = [293.66, 311.13, 369.99, 392.0, 440.0, 466.16, 554.37, 587.33]; // Hijaz D
+    this.ambientTimer = window.setInterval(() => {
+      if (this.muted || this.ambientMuted) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      const roll = Math.random();
+      if (roll < 0.42) {
+        // Distant soft bird chirp
+        const base = 1850 + Math.random() * 650;
+        this.tone(base, 0.08, 'sine', 0.012, 0, base * 1.28);
+        this.tone(base * 1.15, 0.09, 'sine', 0.01, 0.11, base * 0.96);
+      } else if (roll < 0.72) {
+        // Soft warm plucked oud-like harmony
+        const n1 = scale[Math.floor(Math.random() * scale.length)];
+        const n2 = scale[Math.floor(Math.random() * scale.length)];
+        this.tone(n1, 0.95, 'triangle', 0.018, 0, n1 * 0.996);
+        this.tone(n2, 1.05, 'sine', 0.012, 0.45, n2 * 0.996);
+      } else {
+        // Gentle oasis breeze
+        this.noiseBurst(1.1, 680 + Math.random() * 260, 0.009);
+      }
+    }, 3400);
+  }
+
+  public stopAmbient(): void {
+    if (this.ambientTimer !== null) {
+      window.clearInterval(this.ambientTimer);
+      this.ambientTimer = null;
+    }
+    this.ambientStarted = false;
   }
 
   private tone(
@@ -82,6 +132,20 @@ class SoundEngine {
     filter.connect(gain);
     gain.connect(ctx.destination);
     src.start();
+  }
+
+  public playAnimalCall(kind: 'bird' | 'mammal' | 'water' | 'bee'): void {
+    if (kind === 'bird') {
+      this.tone(760, 0.08, 'triangle', 0.045, 0, 960);
+      this.tone(680, 0.09, 'triangle', 0.04, 0.09, 540);
+    } else if (kind === 'mammal') {
+      this.tone(210, 0.16, 'sawtooth', 0.025, 0, 175);
+      this.tone(185, 0.14, 'triangle', 0.04, 0.06, 150);
+    } else if (kind === 'water') {
+      this.playWater();
+    } else {
+      this.tone(240, 0.18, 'sine', 0.025, 0, 265);
+    }
   }
 
   public playTill(): void {

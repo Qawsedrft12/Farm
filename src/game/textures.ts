@@ -87,8 +87,19 @@ function configureTexture(
   anisotropy: number,
   repeatX = 1,
   repeatY = 1,
+  lowPower = false,
 ): THREE.CanvasTexture {
-  const tex = new THREE.CanvasTexture(canvas);
+  let finalCanvas = canvas;
+  if (lowPower && (canvas.width > 256 || canvas.height > 256)) {
+    const scale = 256 / Math.max(canvas.width, canvas.height);
+    const [smallC, sCtx] = makeCanvas(
+      Math.max(64, Math.round(canvas.width * scale)),
+      Math.max(64, Math.round(canvas.height * scale)),
+    );
+    sCtx.drawImage(canvas, 0, 0, smallC.width, smallC.height);
+    finalCanvas = smallC;
+  }
+  const tex = new THREE.CanvasTexture(finalCanvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
@@ -163,9 +174,9 @@ export function createProceduralTextures(maxAnisotropy: number, lowPower = false
     grCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
     grCtx.fillRect(x, y, 2, 2);
   }
-  const grassMap = track(configureTexture(grassC, true, aniso, 14, 14));
-  const grassNormal = track(configureTexture(heightToNormalCanvas(grassH, 2.0), false, aniso, 14, 14));
-  const grassRoughness = track(configureTexture(grassR, false, aniso, 14, 14));
+  const grassMap = track(configureTexture(grassC, true, aniso, 14, 14, lowPower));
+  const grassNormal = track(configureTexture(heightToNormalCanvas(grassH, 2.0), false, aniso, 14, 14, lowPower));
+  const grassRoughness = track(configureTexture(grassR, false, aniso, 14, 14, lowPower));
 
   // --- 2. FURROWED TILLED SOIL (Dry & Wet) ---
   const [soilDryC, sdCtx] = makeCanvas(256, 256);
@@ -259,9 +270,9 @@ export function createProceduralTextures(maxAnisotropy: number, lowPower = false
     wrCtx.fillStyle = '#f0f0f0';
     wrCtx.fillRect(0, py, 512, 3);
   }
-  const woodMap = track(configureTexture(woodC, true, aniso, 1, 1));
-  const woodNormal = track(configureTexture(heightToNormalCanvas(woodH, 2.2), false, aniso, 1, 1));
-  const woodRoughness = track(configureTexture(woodR, false, aniso, 1, 1));
+  const woodMap = track(configureTexture(woodC, true, aniso, 1, 1, lowPower));
+  const woodNormal = track(configureTexture(heightToNormalCanvas(woodH, 2.2), false, aniso, 1, 1, lowPower));
+  const woodRoughness = track(configureTexture(woodR, false, aniso, 1, 1, lowPower));
 
   // --- 4. BARN RED TIMBER ---
   const [barnC, bCtx] = makeCanvas(512, 512);
@@ -270,7 +281,7 @@ export function createProceduralTextures(maxAnisotropy: number, lowPower = false
   bCtx.fillStyle = '#a6382b';
   bCtx.fillRect(0, 0, 512, 512);
   bCtx.globalCompositeOperation = 'source-over';
-  const barnRedMap = track(configureTexture(barnC, true, aniso, 1, 1));
+  const barnRedMap = track(configureTexture(barnC, true, aniso, 1, 1, lowPower));
 
   // --- 5. FIELDSTONE MASONRY ---
   const [stoneC, stCtx] = makeCanvas(256, 256);
