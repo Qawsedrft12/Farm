@@ -97,6 +97,7 @@ interface Particle {
 
 interface SaveData {
   coins: number;
+  xp?: number;
   totalEarned: number;
   totalHarvests: number;
   totalOrdersFulfilled: number;
@@ -216,6 +217,7 @@ export class HarvestRealmsEngine {
   // Game State
   private phase: GamePhase = 'title';
   private coins = 120;
+  private xp = 0;
   private totalEarned = 120;
   private totalHarvests = 0;
   private totalOrdersFulfilled = 0;
@@ -966,16 +968,23 @@ export class HarvestRealmsEngine {
       map[id] = {
         id,
         unlocked,
-        readyCount: id === 'chickens' ? 2 : id === 'ducks' ? 1 : 0,
+        readyCount: id === 'chickens' ? 1 : 0,
         elapsed: 0,
         progress: 0,
+        fed: id === 'chickens' || id === 'ducks',
+        care: 100,
       };
     }
     return map;
   }
 
+  private addXp(amount: number): void {
+    if (amount <= 0) return;
+    this.xp += amount;
+  }
+
   private applySaveData(d: SaveData): void {
-    this.coins = d.coins ?? 120;
+    this.coins = d.coins ?? 150;
     this.totalEarned = d.totalEarned ?? this.coins;
     this.totalHarvests = d.totalHarvests ?? 0;
     this.totalOrdersFulfilled = d.totalOrdersFulfilled ?? 0;
@@ -984,13 +993,28 @@ export class HarvestRealmsEngine {
     this.day = d.day ?? 1;
     this.timeOfDay = d.timeOfDay ?? 0.36;
     this.stage = THREE.MathUtils.clamp(d.stage ?? 1, 1, STAGES.length);
+    this.xp =
+      typeof d.xp === 'number'
+        ? d.xp
+        : Math.max(
+            STAGES[this.stage - 1].xpRequired,
+            this.totalHarvests * 8 + this.totalOrdersFulfilled * 18 + this.totalCrafted * 28,
+          );
     this.victoryDismissed = Boolean(d.victoryDismissed);
     this.inventory = { ...createEmptyInventory(), ...d.inventory };
     this.goldenInventory = { ...createEmptyInventory(), ...d.goldenInventory };
     this.seedPouches = { ...createEmptySeeds(), ...d.seedPouches };
     this.cells = d.cells;
     this.craftingSlots = d.craftingSlots?.length === MAX_WORKSHOP_SLOTS ? d.craftingSlots : this.makeDefaultCraftingSlots();
-    this.orders = Array.isArray(d.orders) ? d.orders : [];
+    this.orders = Array.isArray(d.orders)
+      ? d.orders.map((o) => ({
+          ...o,
+          rewardXp:
+            typeof o.rewardXp === 'number'
+              ? o.rewardXp
+              : 14 + (ITEMS[o.itemId]?.stageRequired ?? 1) * 4,
+        }))
+      : [];
     const baseLivestock = this.makeDefaultLivestock();
     if (d.livestock) {
       for (const id of LIVESTOCK_ORDER) {
@@ -1000,6 +1024,8 @@ export class HarvestRealmsEngine {
             ...saved,
             id,
             unlocked: LIVESTOCK[id].stageRequired <= this.stage,
+            fed: typeof saved.fed === 'boolean' ? saved.fed : true,
+            care: typeof saved.care === 'number' ? THREE.MathUtils.clamp(saved.care, 0, 100) : 100,
           };
         }
       }
@@ -1026,8 +1052,9 @@ export class HarvestRealmsEngine {
   }
 
   private setupFreshFarm(): void {
-    this.coins = 120;
-    this.totalEarned = 120;
+    this.coins = 150;
+    this.xp = 0;
+    this.totalEarned = 150;
     this.totalHarvests = 0;
     this.totalOrdersFulfilled = 0;
     this.totalCrafted = 0;
@@ -1039,12 +1066,12 @@ export class HarvestRealmsEngine {
     this.selectedSeed = 'wheat';
     this.activeTool = 'smart';
     this.inventory = createEmptyInventory();
-    this.inventory.wheat = 2;
+    this.inventory.wheat = 4;
     this.inventory.tomato = 1;
     this.inventory.egg = 1;
     this.goldenInventory = createEmptyInventory();
     this.seedPouches = createEmptySeeds();
-    this.seedPouches.wheat = 4;
+    this.seedPouches.wheat = 5;
     this.seedPouches.tomato = 2;
     this.livestock = this.makeDefaultLivestock();
 
@@ -1131,6 +1158,7 @@ export class HarvestRealmsEngine {
     try {
       const payload: SaveData = {
         coins: this.coins,
+        xp: this.xp,
         totalEarned: this.totalEarned,
         totalHarvests: this.totalHarvests,
         totalOrdersFulfilled: this.totalOrdersFulfilled,
@@ -1422,14 +1450,18 @@ export class HarvestRealmsEngine {
         ? 1 + (Math.random() < 0.35 && this.stage >= 2 ? 1 : 0)
         : 2 + Math.floor(Math.random() * (this.stage >= 2 ? 3 : 2)));
 
-    const rewardCoins = Math.round(def.sellPrice * quantity * 1.48 + 15 * this.stage);
-    const timeLimit = def.category === 'crafted' ? 160 : 120;
+    const rewardCoins = Math.round(def.sellPrice * quantity * 1.28 + 10 * this.stage);
+    const rewardXp =
+      (def.category === 'crafted' ? 18 : def.category === 'animal' ? 13 : 9) +
+      this.stage * 3 +
+      quantity * 2;
+    const timeLimit = def.category === 'crafted' ? 190 : 140;
 
     let bonusSeed: { cropId: CropId; qty: number } | undefined;
-    if (Math.random() < 0.38) {
+    if (Math.random() < 0.34) {
       const unlockedCrops = CROP_ORDER.filter((c) => CROPS[c].stageRequired <= this.stage);
       const cropId = unlockedCrops[Math.floor(Math.random() * unlockedCrops.length)];
-      bonusSeed = { cropId, qty: 1 + (Math.random() < 0.3 ? 1 : 0) };
+      bonusSeed = { cropId, qty: 1 + (Math.random() < 0.25 ? 1 : 0) };
     }
 
     return {
@@ -1439,6 +1471,7 @@ export class HarvestRealmsEngine {
       itemId,
       quantity,
       rewardCoins,
+      rewardXp,
       bonusSeed,
       timeLeft: timeLimit,
       timeLimit,
@@ -1674,6 +1707,89 @@ export class HarvestRealmsEngine {
     }
   }
 
+  public feedLivestock(id: LivestockId, silent = false): boolean {
+    const def = LIVESTOCK[id];
+    const st = this.livestock[id];
+    if (!def || !st || !st.unlocked) return false;
+    if (st.fed) {
+      if (!silent) this.pushToast(`${def.name}: شبعان وينتج الآن.`, 'info');
+      return false;
+    }
+
+    const haveCrop = this.inventory[def.feedItem] ?? 0;
+    let usedCrop = false;
+    if (haveCrop >= def.feedQty) {
+      this.inventory[def.feedItem] -= def.feedQty;
+      usedCrop = true;
+    } else if (this.coins >= def.feedCoinCost) {
+      this.coins -= def.feedCoinCost;
+    } else {
+      if (!silent) {
+        sound.playError();
+        this.pushToast(
+          `تحتاج ${def.feedQty} ${ITEMS[def.feedItem].name} أو ${def.feedCoinCost} عملة لإطعام ${def.name}.`,
+          'warn',
+        );
+      }
+      return false;
+    }
+
+    st.fed = true;
+    this.addXp(def.feedXp);
+    const [bx, by, bz] = this.getHabitatCenter(id);
+    this.spawnBurst(bx, by, bz, 0x8cc268, 7);
+    if (!silent) {
+      sound.playPlant();
+      this.pushToast(
+        usedCrop
+          ? `تم إطعام ${def.name} (${def.feedQty} ${ITEMS[def.feedItem].name}) · +${def.feedXp} خبرة`
+          : `تم شراء علف وإطعام ${def.name} (-${def.feedCoinCost} عملة) · +${def.feedXp} خبرة`,
+        'info',
+      );
+      this.saveProgress();
+      this.emitSnapshot();
+    }
+    return true;
+  }
+
+  public feedAllLivestock(): void {
+    let fedCount = 0;
+    for (const id of LIVESTOCK_ORDER) {
+      const st = this.livestock[id];
+      if (!st || !st.unlocked || st.fed || st.readyCount >= LIVESTOCK[id].maxStored) continue;
+      if (this.feedLivestock(id, true)) {
+        fedCount += 1;
+      }
+    }
+    if (fedCount > 0) {
+      sound.playPlant();
+      this.pushToast(`تم إطعام ${fedCount} حظيرة وإعطاؤها طعامها.`, 'harvest');
+      this.saveProgress();
+      this.emitSnapshot();
+    } else {
+      this.pushToast('لا توجد حظائر جائعة أو لا يتوفر طعام/عملات كافية.', 'info');
+    }
+  }
+
+  public careLivestock(id: LivestockId): void {
+    const def = LIVESTOCK[id];
+    const st = this.livestock[id];
+    if (!def || !st || !st.unlocked) return;
+    if (st.care >= 95) {
+      this.pushToast(`${def.name}: نظيف وسعيد تماماً!`, 'info');
+      return;
+    }
+    const bonusXp = st.care < 75 ? def.careXp : Math.max(2, Math.floor(def.careXp * 0.5));
+    st.care = 100;
+    this.addXp(bonusXp);
+    const [bx, by, bz] = this.getHabitatCenter(id);
+    this.spawnBurst(bx, by, bz, 0x7bc8f6, 9);
+    sound.playWater();
+    this.pushToast(`تم الاعتناء وتنظيف ${def.name}! +${bonusXp} خبرة`, 'harvest');
+    this.saveProgress();
+    this.emitSnapshot();
+  }
+
   public collectLivestock(id: LivestockId): void {
     const def = LIVESTOCK[id];
     const st = this.livestock[id];
@@ -1683,6 +1799,14 @@ export class HarvestRealmsEngine {
       return;
     }
     if (st.readyCount <= 0) {
+      if (!st.fed) {
+        this.feedLivestock(id);
+        return;
+      }
+      if (st.care < 60) {
+        this.careLivestock(id);
+        return;
+      }
       this.pushToast(`${def.name}: الإنتاج قيد التحضير...`, 'info');
       return;
     }
@@ -1693,18 +1817,21 @@ export class HarvestRealmsEngine {
       this.inventory[y.itemId] = (this.inventory[y.itemId] ?? 0) + gained;
       summary.push(`+${gained} ${ITEMS[y.itemId].name}`);
     }
+    const gainedXp = def.xpReward * batches;
+    this.addXp(gainedXp);
     st.readyCount = 0;
     const [bx, by, bz] = this.getHabitatCenter(id);
     this.spawnBurst(bx, by, bz, new THREE.Color(def.accentColor).getHex(), 10);
     this.syncCoopVisuals();
     sound.playHarvest(false);
-    this.pushToast(`تم الجمع من ${def.name}: ${summary.join('، ')}`, 'harvest');
+    this.pushToast(`تم الجمع من ${def.name}: ${summary.join('، ')} · +${gainedXp} خبرة`, 'harvest');
     this.saveProgress();
     this.emitSnapshot();
   }
 
   public collectAllLivestock(): void {
     let totalBatches = 0;
+    let totalXp = 0;
     for (const id of LIVESTOCK_ORDER) {
       const def = LIVESTOCK[id];
       const st = this.livestock[id];
@@ -1713,14 +1840,19 @@ export class HarvestRealmsEngine {
         this.inventory[y.itemId] = (this.inventory[y.itemId] ?? 0) + y.qty * st.readyCount;
       }
       totalBatches += st.readyCount;
+      totalXp += def.xpReward * st.readyCount;
       st.readyCount = 0;
       const [bx, by, bz] = this.getHabitatCenter(id);
       this.spawnBurst(bx, by, bz, new THREE.Color(def.accentColor).getHex(), 6);
     }
     if (totalBatches > 0) {
+      this.addXp(totalXp);
       this.syncCoopVisuals();
       sound.playHarvest(false);
-      this.pushToast(`تم جمع جميع منتجات الثروة الحيوانية (${totalBatches} دفعات).`, 'harvest');
+      this.pushToast(
+        `تم جمع منتجات الثروة الحيوانية (${totalBatches} دفعات) · +${totalXp} خبرة`,
+        'harvest',
+      );
       this.saveProgress();
       this.emitSnapshot();
     } else {
@@ -1758,6 +1890,7 @@ export class HarvestRealmsEngine {
     if (this.activeTool === 'till') {
       if (cell.status === 'empty') {
         cell.status = 'tilled';
+        this.addXp(2);
         sound.playTill();
         this.spawnBurst(x, 0.25, z, 0x6e4a2c, 6);
         this.syncCellVisual(i);
@@ -1768,8 +1901,9 @@ export class HarvestRealmsEngine {
 
     if (this.activeTool === 'water') {
       if (cell.status !== 'empty') {
+        if (!cell.watered) this.addXp(3);
         cell.watered = true;
-        cell.waterTimer = 42;
+        cell.waterTimer = 50;
         sound.playWater();
         this.spawnBurst(x, 0.4, z, 0x6bbbe8, 7);
         this.syncCellVisual(i);
@@ -1781,6 +1915,7 @@ export class HarvestRealmsEngine {
     // Smart tool
     if (cell.status === 'empty') {
       cell.status = 'tilled';
+      this.addXp(2);
       sound.playTill();
       this.spawnBurst(x, 0.25, z, 0x6e4a2c, 6);
       this.syncCellVisual(i);
@@ -1795,7 +1930,8 @@ export class HarvestRealmsEngine {
 
     if ((cell.status === 'planted' || cell.status === 'growing') && !cell.watered) {
       cell.watered = true;
-      cell.waterTimer = 42;
+      cell.waterTimer = 50;
+      this.addXp(3);
       sound.playWater();
       this.spawnBurst(x, 0.4, z, 0x6bbbe8, 7);
       this.syncCellVisual(i);
@@ -1830,6 +1966,7 @@ export class HarvestRealmsEngine {
     cell.scaleJitter = 0.92 + Math.random() * 0.16;
 
     const { x, z } = this.cellWorldPos(cell.row, cell.col);
+    this.addXp(2);
     sound.playPlant();
     this.spawnBurst(x, 0.25, z, 0x6a9a44, 6);
     this.syncCellVisual(i);
@@ -1848,6 +1985,8 @@ export class HarvestRealmsEngine {
       this.goldenInventory[cell.cropId] += 1;
       this.goldenHarvests += 1;
     }
+    const gainedXp = cell.isGolden ? Math.round(def.xpReward * 1.5) : def.xpReward;
+    this.addXp(gainedXp);
     this.totalHarvests += 1;
 
     const { x, z } = this.cellWorldPos(cell.row, cell.col);
@@ -1862,9 +2001,9 @@ export class HarvestRealmsEngine {
     if (!silent) {
       sound.playHarvest(cell.isGolden);
       if (cell.isGolden) {
-        this.pushToast(`تم حصاد ${def.name} ذهبي نادر! (+${qty})`, 'golden');
+        this.pushToast(`تم حصاد ${def.name} ذهبي نادر! (+${qty}) · +${gainedXp} خبرة`, 'golden');
       } else {
-        this.pushToast(`+${qty} ${def.name}`, 'harvest');
+        this.pushToast(`+${qty} ${def.name} · +${gainedXp} خبرة`, 'harvest');
       }
     }
 
@@ -1891,6 +2030,7 @@ export class HarvestRealmsEngine {
     this.inventory[ord.itemId] -= ord.quantity;
     this.coins += ord.rewardCoins;
     this.totalEarned += ord.rewardCoins;
+    this.addXp(ord.rewardXp);
     this.totalOrdersFulfilled += 1;
 
     if (ord.bonusSeed) {
@@ -1900,12 +2040,12 @@ export class HarvestRealmsEngine {
     sound.playOrderComplete();
     this.pushToast(
       ord.bonusSeed
-        ? `تم تسليم الطلب! +${ord.rewardCoins} عملة و +${ord.bonusSeed.qty} بذور ${CROPS[ord.bonusSeed.cropId].name}`
-        : `تم تسليم الطلب! +${ord.rewardCoins} عملة`,
+        ? `تم تسليم الطلب! +${ord.rewardCoins} عملة · +${ord.rewardXp} خبرة · +${ord.bonusSeed.qty} بذور ${CROPS[ord.bonusSeed.cropId].name}`
+        : `تم تسليم الطلب! +${ord.rewardCoins} عملة · +${ord.rewardXp} خبرة`,
       'order',
     );
     this.orders.splice(idx, 1);
-    this.orderRespawnTimer = 3.5;
+    this.orderRespawnTimer = 6;
     this.saveProgress();
     this.emitSnapshot();
   }
@@ -1981,12 +2121,13 @@ export class HarvestRealmsEngine {
     const recipe = RECIPE_BY_ID[slot.recipeId];
     this.inventory[slot.recipeId] += recipe.outputQty;
     this.totalCrafted += recipe.outputQty;
+    this.addXp(recipe.xpReward);
     slot.recipeId = null;
     slot.elapsed = 0;
     slot.progress = 0;
     slot.ready = false;
     sound.playHarvest(false);
-    this.pushToast(`تم استلام ${recipe.name}.`, 'craft');
+    this.pushToast(`تم استلام ${recipe.name} · +${recipe.xpReward} خبرة`, 'craft');
     this.saveProgress();
     this.emitSnapshot();
   }
@@ -1994,11 +2135,7 @@ export class HarvestRealmsEngine {
   public upgradeStage(): void {
     const next = STAGES[this.stage];
     if (!next) return;
-    if (
-      this.coins < next.coinsRequired ||
-      this.totalOrdersFulfilled < next.ordersRequired ||
-      this.totalHarvests < next.harvestsRequired
-    ) {
+    if (this.xp < next.xpRequired || this.coins < next.coinsRequired) {
       sound.playError();
       return;
     }
@@ -2017,14 +2154,18 @@ export class HarvestRealmsEngine {
       }
     }
 
-    // Unlock newly eligible livestock habitats with a welcoming starter batch!
+    // Unlock newly eligible livestock habitats ready to be welcomed & fed!
     const unlockedAnimals: string[] = [];
     for (const id of LIVESTOCK_ORDER) {
       const def = LIVESTOCK[id];
       const st = this.livestock[id];
       if (st && !st.unlocked && def.stageRequired <= this.stage) {
         st.unlocked = true;
-        st.readyCount = 1;
+        st.readyCount = 0;
+        st.fed = false;
+        st.care = 100;
+        st.elapsed = 0;
+        st.progress = 0;
         unlockedAnimals.push(def.name);
         const [bx, by, bz] = this.getHabitatCenter(id);
         this.spawnBurst(bx, by, bz, new THREE.Color(def.accentColor).getHex(), 12);
@@ -2244,7 +2385,7 @@ export class HarvestRealmsEngine {
         }
       }
       const def = CROPS[cell.cropId];
-      const rate = (cell.watered ? 1.75 : 1.0) / def.growSeconds;
+      const rate = (cell.watered ? 1.65 : 1.0) / def.growSeconds;
       cell.growthProgress = Math.min(1, cell.growthProgress + simDt * rate);
 
       let nextForm: VisualGrowthStage = 'sprout';
@@ -2262,21 +2403,31 @@ export class HarvestRealmsEngine {
       this.syncCellVisual(i);
     }
 
-    // 2. All 13 halal livestock & aquaculture habitats passive production
+    // 2. All 13 halal livestock & aquaculture habitats (require feeding & gentle care!)
     let livestockReadyChanged = false;
     for (const id of LIVESTOCK_ORDER) {
       const def = LIVESTOCK[id];
       const st = this.livestock[id];
       if (!st || !st.unlocked) continue;
       if (st.readyCount < def.maxStored) {
-        st.elapsed += simDt;
-        st.progress = Math.min(1, st.elapsed / def.intervalSeconds);
-        if (st.elapsed >= def.intervalSeconds) {
-          st.elapsed -= def.intervalSeconds;
-          st.readyCount += 1;
+        if (st.fed) {
+          // Care meter gently decays while producing; low care slows output (never stops/kills!)
+          st.care = Math.max(20, st.care - simDt * 0.22);
+          const careFactor = st.care >= 60 ? 1.0 : 0.55;
+          st.elapsed += simDt * careFactor;
+          st.progress = Math.min(1, st.elapsed / def.intervalSeconds);
+          if (st.elapsed >= def.intervalSeconds) {
+            st.elapsed = 0;
+            st.readyCount += 1;
+            st.progress = 0;
+            st.fed = false; // needs feeding again for the next batch
+            st.care = Math.max(20, st.care - 22);
+            livestockReadyChanged = true;
+            this.pushToast(`إنتاج جاهز في ${def.name}! قدّم له الطعام للجولة التالية.`, 'info');
+          }
+        } else {
+          // Waiting calmly for food
           st.progress = 0;
-          livestockReadyChanged = true;
-          this.pushToast(`إنتاج جاهز في ${def.name}!`, 'info');
         }
       } else {
         st.progress = 1;
@@ -2575,9 +2726,8 @@ export class HarvestRealmsEngine {
     const nextStageDef = STAGES[this.stage] ?? null;
     const canUpgradeStage =
       nextStageDef !== null &&
-      this.coins >= nextStageDef.coinsRequired &&
-      this.totalOrdersFulfilled >= nextStageDef.ordersRequired &&
-      this.totalHarvests >= nextStageDef.harvestsRequired;
+      this.xp >= nextStageDef.xpRequired &&
+      this.coins >= nextStageDef.coinsRequired;
 
     let unlockedPlotCount = 0;
     let readyCropCount = 0;
@@ -2599,10 +2749,21 @@ export class HarvestRealmsEngine {
         readyCount: 0,
         elapsed: 0,
         progress: 0,
+        fed: false,
+        care: 100,
       }),
     }));
     const totalLivestockReady = livestockList.reduce(
       (sum, s) => sum + (s.unlocked ? s.readyCount : 0),
+      0,
+    );
+    const hungryLivestockCount = livestockList.reduce(
+      (sum, s) =>
+        sum + (s.unlocked && !s.fed && s.readyCount < LIVESTOCK[s.id].maxStored ? 1 : 0),
+      0,
+    );
+    const needsCareLivestockCount = livestockList.reduce(
+      (sum, s) => sum + (s.unlocked && s.care < 60 ? 1 : 0),
       0,
     );
     const chickens = this.livestock.chickens;
@@ -2610,6 +2771,9 @@ export class HarvestRealmsEngine {
     this.callbacks.onSnapshot({
       phase: this.phase,
       coins: this.coins,
+      xp: this.xp,
+      stageXpStart: stageDef.xpRequired,
+      stageXpTarget: nextStageDef?.xpRequired ?? stageDef.xpRequired,
       totalEarned: this.totalEarned,
       totalHarvests: this.totalHarvests,
       totalOrdersFulfilled: this.totalOrdersFulfilled,
@@ -2636,6 +2800,8 @@ export class HarvestRealmsEngine {
       craftingSlots: this.craftingSlots.map((s) => ({ ...s })),
       livestock: livestockList,
       totalLivestockReady,
+      hungryLivestockCount,
+      needsCareLivestockCount,
       coopEggsReady: chickens?.readyCount ?? 0,
       coopMaxEggs: LIVESTOCK.chickens.maxStored,
       coopProgress: chickens?.progress ?? 0,

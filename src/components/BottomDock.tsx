@@ -5,6 +5,7 @@ import {
   Droplets,
   Eye,
   Hammer,
+  Heart,
   Lock,
   Package,
   Scissors,
@@ -12,6 +13,7 @@ import {
   Sparkles,
   Sprout,
   Sun,
+  Wheat,
 } from 'lucide-react';
 import {
   CROP_ORDER,
@@ -50,6 +52,9 @@ interface BottomDockProps {
   onWaterAll: () => void;
   onCollectLivestock: (id: LivestockId) => void;
   onCollectAllLivestock: () => void;
+  onFeedLivestock: (id: LivestockId) => void;
+  onFeedAllLivestock: () => void;
+  onCareLivestock: (id: LivestockId) => void;
   onStartCraft: (recipeId: ProductId) => void;
   onCollectCraft: (slotIndex: number) => void;
   onSellItem: (itemId: ItemId, qty: number, golden?: boolean) => void;
@@ -70,6 +75,9 @@ export function BottomDock({
   onWaterAll,
   onCollectLivestock,
   onCollectAllLivestock,
+  onFeedLivestock,
+  onFeedAllLivestock,
+  onCareLivestock,
   onStartCraft,
   onCollectCraft,
   onSellItem,
@@ -175,6 +183,16 @@ export function BottomDock({
 
             {/* Quick Field & Livestock Actions */}
             <div className="flex items-center gap-1.5">
+              {snap.hungryLivestockCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onFeedAllLivestock}
+                  className="flex cursor-pointer items-center gap-1 rounded border border-[#7ab362]/45 bg-[#1b2418] px-2.5 py-1 text-[11px] font-semibold text-[#9ed686] whitespace-nowrap transition-colors hover:bg-[#243120]"
+                >
+                  <Wheat className="h-3 w-3" />
+                  <span className="tabular-nums">إطعام الكل ({snap.hungryLivestockCount})</span>
+                </button>
+              )}
               {snap.totalLivestockReady > 0 && (
                 <button
                   type="button"
@@ -300,21 +318,28 @@ export function BottomDock({
                   const unlocked = st?.unlocked ?? def.stageRequired <= snap.stage;
                   const readyCount = st?.readyCount ?? 0;
                   const progress = st?.progress ?? 0;
+                  const fed = st?.fed ?? false;
+                  const care = Math.round(st?.care ?? 100);
+                  const isFull = readyCount >= def.maxStored;
+                  const hasCropFeed = (snap.inventory[def.feedItem] ?? 0) >= def.feedQty;
+                  const needsCare = care < 60;
 
                   return (
                     <div
                       key={id}
-                      className={`flex shrink-0 flex-col justify-between gap-2 rounded-md border p-2 transition-colors ${
+                      className={`flex shrink-0 flex-col justify-between gap-1.5 rounded-md border p-2 transition-colors ${
                         !unlocked
                           ? 'border-[#f4f1e8]/8 bg-[#171a14]/75 opacity-65'
                           : readyCount > 0
                             ? 'border-[#e2a735]/60 bg-[#252217]'
-                            : 'border-[#f4f1e8]/12 bg-[#1b1f18]'
+                            : !fed
+                              ? 'border-[#d29a49]/45 bg-[#221d15]'
+                              : 'border-[#f4f1e8]/12 bg-[#1b1f18]'
                       }`}
-                      style={{ width: 158 }}
+                      style={{ width: 176 }}
                     >
                       <div className="flex items-start justify-between gap-1.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="flex min-w-0 items-center gap-1.5">
                           <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-[#11140f]">
                             <ItemIcon itemId={def.yields[0].itemId} size={26} />
                           </div>
@@ -341,33 +366,100 @@ export function BottomDock({
 
                       {unlocked ? (
                         <>
+                          {/* Production & Care Bars */}
                           <div className="space-y-1">
-                            <div className="flex items-center justify-between font-mono-num text-[10px] text-[#b8b2a2]">
+                            <div className="flex items-center justify-between font-mono-num text-[9.5px] text-[#b8b2a2]">
                               <span>جاهز: {readyCount}/{def.maxStored}</span>
-                              <span>{Math.round(progress * 100)}%</span>
+                              <span className={!fed && !isFull ? 'text-[#eab64d]' : ''}>
+                                {isFull ? 'ممتلئ' : fed ? `${Math.round(progress * 100)}%` : 'جائع'}
+                              </span>
                             </div>
                             <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#10130e]">
                               <div
                                 className="h-full transition-all duration-200"
                                 style={{
-                                  width: `${Math.min(100, (readyCount >= def.maxStored ? 1 : progress) * 100)}%`,
-                                  backgroundColor: readyCount > 0 ? '#e2a735' : '#6f9b5a',
+                                  width: `${Math.min(100, (isFull ? 1 : progress) * 100)}%`,
+                                  backgroundColor: readyCount > 0 ? '#e2a735' : fed ? '#6f9b5a' : '#8a6b3e',
+                                }}
+                              />
+                            </div>
+                            <div className="flex items-center justify-between font-mono-num text-[9.5px]">
+                              <span className={needsCare ? 'text-[#e8986b]' : 'text-[#89b9d6]'}>
+                                العناية: {care}%
+                              </span>
+                              <span className="text-[#999383]">
+                                {needsCare ? 'بطيء' : 'سعيد'}
+                              </span>
+                            </div>
+                            <div className="h-1 w-full overflow-hidden rounded-full bg-[#10130e]">
+                              <div
+                                className="h-full transition-all duration-200"
+                                style={{
+                                  width: `${care}%`,
+                                  backgroundColor: needsCare ? '#d97a4f' : '#6db3dc',
                                 }}
                               />
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            disabled={readyCount <= 0}
-                            onClick={() => onCollectLivestock(id)}
-                            className={`w-full cursor-pointer rounded py-1 text-[11px] font-bold transition-colors ${
-                              readyCount > 0
-                                ? 'bg-[#e2a735] text-[#171812] hover:bg-[#eab64d]'
-                                : 'cursor-not-allowed bg-[#f4f1e8]/8 text-[#7f7a6c]'
-                            }`}
-                          >
-                            {readyCount > 0 ? `جمع (${readyCount})` : 'قيد الإنتاج'}
-                          </button>
+
+                          {/* Collect / Feed + Care Actions */}
+                          <div className="flex flex-col gap-1">
+                            {readyCount > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => onCollectLivestock(id)}
+                                className="w-full cursor-pointer rounded bg-[#e2a735] py-1 text-[11px] font-bold text-[#171812] transition-colors hover:bg-[#eab64d]"
+                              >
+                                جمع ({readyCount}) · +{def.xpReward * readyCount} خبرة
+                              </button>
+                            )}
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={fed || isFull}
+                                onClick={() => onFeedLivestock(id)}
+                                title={
+                                  hasCropFeed
+                                    ? `إطعام بـ ${def.feedQty} ${ITEMS[def.feedItem].name}`
+                                    : `شراء علف بـ ${def.feedCoinCost} عملة`
+                                }
+                                className={`flex flex-1 cursor-pointer items-center justify-center gap-1 rounded py-1 text-[10px] font-semibold transition-colors ${
+                                  fed || isFull
+                                    ? 'cursor-default bg-[#f4f1e8]/6 text-[#7f7a6c]'
+                                    : hasCropFeed
+                                      ? 'bg-[#6fa457] text-[#11160e] hover:bg-[#82b869]'
+                                      : 'border border-[#e2a735]/40 bg-[#2b2517] text-[#f0cb72] hover:bg-[#38301e]'
+                                }`}
+                              >
+                                <Wheat className="h-3 w-3 shrink-0" />
+                                <span className="truncate">
+                                  {fed
+                                    ? 'شبعان'
+                                    : isFull
+                                      ? 'ممتلئ'
+                                      : hasCropFeed
+                                        ? `إطعام (${def.feedQty} ${ITEMS[def.feedItem].name})`
+                                        : `علف ${def.feedCoinCost}`}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={care >= 95}
+                                onClick={() => onCareLivestock(id)}
+                                title="تنظيف واعتناء (+خبرة)"
+                                className={`flex shrink-0 cursor-pointer items-center justify-center gap-0.5 rounded px-2 py-1 text-[10px] font-semibold transition-colors ${
+                                  care >= 95
+                                    ? 'cursor-default bg-[#f4f1e8]/6 text-[#7f7a6c]'
+                                    : needsCare
+                                      ? 'bg-[#5fa4cf] text-[#0e151a] hover:bg-[#77b6dc]'
+                                      : 'border border-[#f4f1e8]/15 bg-[#1c2226] text-[#9ecae6] hover:bg-[#242e35]'
+                                }`}
+                              >
+                                <Heart className="h-3 w-3" />
+                                <span>عناية</span>
+                              </button>
+                            </div>
+                          </div>
                         </>
                       ) : (
                         <div className="flex items-center justify-center gap-1 rounded bg-[#121510] py-1.5 text-[10px] text-[#8d8878]">

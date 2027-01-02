@@ -122,9 +122,14 @@ export function OrdersPanel({ snap, open, onToggle, onFulfill }: OrdersPanelProp
                 {/* Rewards & Action */}
                 <div className="flex items-center justify-between gap-2 pt-0.5">
                   <div className="flex flex-col">
-                    <div className="flex items-center gap-1 font-mono-num text-xs font-semibold text-[#e8b449]">
-                      <Coins className="h-3 w-3" />
-                      <span>+{ord.rewardCoins}</span>
+                    <div className="flex items-center gap-2 font-mono-num text-xs font-semibold">
+                      <span className="flex items-center gap-1 text-[#e8b449]">
+                        <Coins className="h-3 w-3" />
+                        +{ord.rewardCoins}
+                      </span>
+                      <span className="text-[10px] font-medium text-[#87c36c]">
+                        +{ord.rewardXp} خبرة
+                      </span>
                     </div>
                     {ord.bonusSeed && (
                       <div className="flex items-center gap-1 text-[10px] text-[#9fc88b]">

@@ -161,22 +161,59 @@ export default function App() {
                   </span>
                 </div>
 
-                {/* Stage Indicator */}
-                <div className="flex items-center gap-2 pl-3 border-l border-[#f4f1e8]/12">
-                  <div className="leading-tight">
+                {/* Stage & XP Progress Indicator */}
+                <div className="flex items-center gap-2 border-l border-[#f4f1e8]/12 pl-3">
+                  <div className="min-w-[140px] leading-tight">
                     <div className="text-xs font-bold text-[#f4f1e8]">
                       مرحلة {snap.stage} من {snap.totalStages} · {snap.stageDef.name}
                     </div>
-                    <div className="font-mono-num text-[10px] text-[#a7a293]">
-                      {snap.unlockedPlotCount} مربع · {snap.stageDef.workshopSlots} خانات للورشة
-                    </div>
+                    {snap.nextStageDef ? (
+                      <div className="mt-1 space-y-0.5">
+                        <div className="flex items-center justify-between font-mono-num text-[9.5px] text-[#a9c894]">
+                          <span>
+                            خبرة {snap.xp.toLocaleString()} / {snap.nextStageDef.xpRequired.toLocaleString()}
+                          </span>
+                          <span>
+                            {Math.min(
+                              100,
+                              Math.round(
+                                ((snap.xp - snap.stageXpStart) /
+                                  Math.max(1, snap.stageXpTarget - snap.stageXpStart)) *
+                                  100,
+                              ),
+                            )}
+                            %
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#0f120d]">
+                          <div
+                            className="h-full bg-[#7ab362] transition-all duration-300"
+                            style={{
+                              width: `${Math.max(
+                                0,
+                                Math.min(
+                                  100,
+                                  ((snap.xp - snap.stageXpStart) /
+                                    Math.max(1, snap.stageXpTarget - snap.stageXpStart)) *
+                                    100,
+                                ),
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="font-mono-num text-[10px] text-[#f2c855]">
+                        خبرة {snap.xp.toLocaleString()} · أعلى مرحلة
+                      </div>
+                    )}
                   </div>
                   {snap.nextStageDef && (
                     <button
                       type="button"
                       disabled={!snap.canUpgradeStage}
                       onClick={() => engine?.upgradeStage()}
-                      title={`المرحلة التالية: ${snap.nextStageDef.name} (${snap.nextStageDef.coinsRequired} عملة، ${snap.nextStageDef.ordersRequired} طلبات، ${snap.nextStageDef.harvestsRequired} حصاد)`}
+                      title={`المرحلة التالية: ${snap.nextStageDef.name} (${snap.nextStageDef.xpRequired} خبرة، ${snap.nextStageDef.coinsRequired} عملة)`}
                       className={`flex cursor-pointer items-center gap-1 rounded px-2.5 py-1 text-[11px] font-bold transition-colors ${
                         snap.canUpgradeStage
                           ? 'bg-[#e2a735] text-[#171812] hover:bg-[#eab64d]'
@@ -187,7 +224,7 @@ export default function App() {
                       <span className="font-mono-num">
                         {snap.canUpgradeStage
                           ? `ترقية للمرحلة ${snap.nextStageDef.stage}`
-                          : `${snap.totalOrdersFulfilled}/${snap.nextStageDef.ordersRequired} طلب · ${snap.totalHarvests}/${snap.nextStageDef.harvestsRequired} حصاد · ${snap.nextStageDef.coinsRequired}`}
+                          : `${snap.nextStageDef.coinsRequired.toLocaleString()} عملة`}
                       </span>
                     </button>
                   )}
@@ -267,6 +304,9 @@ export default function App() {
                 onWaterAll={() => engine?.waterAllPlanted()}
                 onCollectLivestock={(id) => engine?.collectLivestock(id)}
                 onCollectAllLivestock={() => engine?.collectAllLivestock()}
+                onFeedLivestock={(id) => engine?.feedLivestock(id)}
+                onFeedAllLivestock={() => engine?.feedAllLivestock()}
+                onCareLivestock={(id) => engine?.careLivestock(id)}
                 onStartCraft={(r) => engine?.startCraft(r)}
                 onCollectCraft={(s) => engine?.collectCraftSlot(s)}
                 onSellItem={(id, qty, golden) => engine?.sellItem(id, qty, golden)}
@@ -290,6 +330,12 @@ export default function App() {
 
             <div className="mt-5 grid grid-cols-2 gap-2.5 border-y border-[#f4f1e8]/10 py-4 text-xs">
               <div>
+                <div className="text-[#989385]">نقاط الخبرة</div>
+                <div className="font-mono-num text-base font-semibold text-[#87c36c]">
+                  {snap.xp.toLocaleString()}
+                </div>
+              </div>
+              <div>
                 <div className="text-[#989385]">إجمالي الحصاد</div>
                 <div className="font-mono-num text-base font-semibold text-[#f4f1e8]">
                   {snap.totalHarvests}
@@ -302,15 +348,9 @@ export default function App() {
                 </div>
               </div>
               <div>
-                <div className="text-[#989385]">الطلبات المسلمة</div>
+                <div className="text-[#989385]">الطلبات والمنتجات</div>
                 <div className="font-mono-num text-base font-semibold text-[#f4f1e8]">
-                  {snap.totalOrdersFulfilled}
-                </div>
-              </div>
-              <div>
-                <div className="text-[#989385]">المنتجات المصنعة</div>
-                <div className="font-mono-num text-base font-semibold text-[#87c36c]">
-                  {snap.totalCrafted}
+                  {snap.totalOrdersFulfilled} · {snap.totalCrafted}
                 </div>
               </div>
             </div>

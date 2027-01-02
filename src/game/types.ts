@@ -99,6 +99,7 @@ export interface CropDefinition {
   yieldMin: number;
   yieldMax: number;
   goldenChance: number;
+  xpReward: number;
   palette: {
     primary: string;
     secondary: string;
@@ -127,6 +128,12 @@ export interface LivestockDefinition {
   stageRequired: number;
   intervalSeconds: number;
   maxStored: number;
+  feedItem: CropId;
+  feedQty: number;
+  feedCoinCost: number;
+  xpReward: number;
+  feedXp: number;
+  careXp: number;
   yields: Array<{ itemId: AnimalProductId; qty: number }>;
   cameraPreset: CameraPreset;
   description: string;
@@ -139,6 +146,8 @@ export interface LivestockState {
   readyCount: number; // number of batches ready (0..maxStored)
   elapsed: number;
   progress: number; // 0..1 toward next batch
+  fed: boolean; // needs food before producing next batch
+  care: number; // 0..100 cleanliness/happiness/care meter
 }
 
 export interface RecipeDefinition {
@@ -146,6 +155,7 @@ export interface RecipeDefinition {
   name: string;
   stageRequired: number;
   craftSeconds: number;
+  xpReward: number;
   ingredients: Array<{ itemId: ItemId; qty: number }>;
   outputQty: number;
   description: string;
@@ -157,6 +167,7 @@ export interface StageDefinition {
   subtitle: string;
   unlockedPlots: number;
   workshopSlots: number;
+  xpRequired: number;
   coinsRequired: number;
   ordersRequired: number;
   harvestsRequired: number;
@@ -193,6 +204,7 @@ export interface OrderState {
   itemId: ItemId;
   quantity: number;
   rewardCoins: number;
+  rewardXp: number;
   bonusSeed?: { cropId: CropId; qty: number };
   timeLeft: number;
   timeLimit: number;
@@ -208,6 +220,9 @@ export interface ToastMessage {
 export interface HudSnapshot {
   phase: GamePhase;
   coins: number;
+  xp: number;
+  stageXpStart: number;
+  stageXpTarget: number;
   totalEarned: number;
   totalHarvests: number;
   totalOrdersFulfilled: number;
@@ -234,6 +249,8 @@ export interface HudSnapshot {
   craftingSlots: CraftingSlotState[];
   livestock: LivestockState[];
   totalLivestockReady: number;
+  hungryLivestockCount: number;
+  needsCareLivestockCount: number;
   coopEggsReady: number;
   coopMaxEggs: number;
   coopProgress: number;
